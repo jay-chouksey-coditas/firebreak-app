@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.firebreak</groupId>
+        <artifactId>firebreak-parent</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>firebreak-app</artifactId>
+    <name>Firebreak :: App</name>
+    <description>Spring Boot application that assembles every Firebreak module.</description>
+
+    <properties>
+        <spring-boot.run.skip>false</spring-boot.run.skip>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>com.firebreak</groupId>
+            <artifactId>firebreak-common</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.firebreak</groupId>
+            <artifactId>firebreak-incident</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.firebreak</groupId>
+            <artifactId>firebreak-people</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.firebreak</groupId>
+            <artifactId>firebreak-catalog</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.firebreak</groupId>
+            <artifactId>firebreak-context</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.firebreak</groupId>
+            <artifactId>firebreak-comms</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.firebreak</groupId>
+            <artifactId>firebreak-statuspage</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.firebreak</groupId>
+            <artifactId>firebreak-actions</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.firebreak</groupId>
+            <artifactId>firebreak-timeline</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.firebreak</groupId>
+            <artifactId>firebreak-pir</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.firebreak</groupId>
+            <artifactId>firebreak-reporting</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.firebreak</groupId>
+            <artifactId>firebreak-admin</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.firebreak</groupId>
+            <artifactId>firebreak-integrations</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.modulith</groupId>
+            <artifactId>spring-modulith-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>

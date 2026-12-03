@@ -1,0 +1,16 @@
+# Build output
+target/
+dist/
+node_modules/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Local env / secrets
+.env
+.env.*
+
+# Agent scratch
+.superpowers/

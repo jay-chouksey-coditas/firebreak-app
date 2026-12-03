@@ -1,0 +1,166 @@
+FIREBREAK — PROJECT CONVERSATION LOG
+====================================
+Date: 2026-12-03
+Participants: User, Claude (AI assistant, Claude Code)
+Related file: ../requirement.md
+
+This is a record of the conversation that produced the Firebreak requirements
+document. User messages are quoted as written; assistant turns are summarised
+with the actions taken and the questions asked.
+
+
+------------------------------------------------------------------------------
+TURN 1 — USER
+------------------------------------------------------------------------------
+Create a product to solve this problem statement:
+When a production system goes down, engineering teams need to coordinate
+people, understand what's broken, communicate updates, track actions, and
+document what happened.
+
+Understand this problem statement and create a requirement.md file for the
+same. Create a separate folder where this project will live.
+
+------------------------------------------------------------------------------
+TURN 1 — ASSISTANT
+------------------------------------------------------------------------------
+Actions:
+- Created a new project folder next to the slotify-suite repo (so that repo
+  stays untouched): C:\Users\jay.chouksey_coditas\firebreak
+- Named the product "Firebreak" (an incident response platform).
+- Wrote requirement.md (Draft v0.1).
+
+Contents of requirement.md v0.1:
+- Problem statement and goals: the five needs from the problem statement
+  (coordinate people, understand what's broken, communicate updates, track
+  actions, document what happened) turned into goals. Non-goals: not a
+  monitoring tool, not a ticketing system, no automatic production fixes.
+- 8 user types: on-call engineer, incident commander, subject-matter expert,
+  comms lead, stakeholder, customer, reliability lead, org admin.
+- Incident stages: Detected -> Declared -> Investigating -> Identified ->
+  Mitigated -> Resolved -> Post-Incident Review -> Closed.
+- About 60 numbered requirements marked Must / Should / Could, grouped by:
+  declaration, people, understanding what's broken, communication, actions,
+  documentation, reporting, admin.
+- Integrations: chat, paging, alerting, video, issue trackers, CI/CD.
+- Non-functional requirements; the key one is that Firebreak must stay up
+  while the systems it manages are down (no shared cloud region, DNS or login
+  provider; fallback when chat or other connected tools fail).
+- Data model, 3 release phases (MVP, v1, later), success metrics,
+  assumptions, glossary, and 7 open questions.
+
+Question asked: Answer the 7 open questions to tighten the MVP scope, or keep
+the doc as it is?
+
+
+------------------------------------------------------------------------------
+TURN 2 — USER
+------------------------------------------------------------------------------
+Answer questions
+
+------------------------------------------------------------------------------
+TURN 2 — ASSISTANT
+------------------------------------------------------------------------------
+Asked the 7 open questions. Answers given:
+
+  Q1. Which chat tool first?                      -> Slack
+  Q2. On-call scheduling in the MVP?              -> Integrations only
+                                                     (PagerDuty / Opsgenie /
+                                                     Grafana OnCall)
+  Q3. Public status page in the MVP?              -> Yes, in MVP
+  Q4. Deployment model?                           -> SaaS only
+  Q5. First issue tracker for follow-up actions?  -> Jira
+  Q6. Enforce blameless post-incident reviews?    -> Gentle nudges
+  Q7. Pricing model?                              -> Per responder seat
+
+Actions: updated requirement.md to v0.2.
+- Status page requirements moved to Must (components, incident updates,
+  email subscribers, suggested component state); status page given its own
+  99.99% availability target, served separately from the main app. Custom
+  domain, scheduled maintenance and approvals stay in Phase 2.
+- Slack named for declaring incidents and channel creation; Teams in Phase 2.
+- No built-in scheduler: on-call read from PagerDuty/Opsgenie/Grafana OnCall,
+  owning team shown if none connected; direct paging of a named person kept.
+  Added to non-goals.
+- SaaS only added to non-goals.
+- Two-way Jira sync for follow-up actions in the MVP; Linear and GitHub
+  Issues later.
+- New requirement FR-DOC-11: blameless guidance and warnings on people's
+  names in cause fields; never blocks publishing.
+- New commercial model section (section 11): Admin/Responder paid seats,
+  Viewers and status page subscribers free; seat management requirement;
+  billing never blocks someone paged into an incident.
+- Open questions replaced by a Decision Log (D1-D7).
+- 3 new, smaller open questions raised.
+
+Question asked: Answer the 3 remaining questions, or move on to architecture?
+
+
+------------------------------------------------------------------------------
+TURN 3 — USER
+------------------------------------------------------------------------------
+Answer remaining
+
+------------------------------------------------------------------------------
+TURN 3 — ASSISTANT
+------------------------------------------------------------------------------
+Asked the 3 remaining questions. Answers given:
+
+  Q8.  Status page subscriber channels in MVP?    -> Email only
+  Q9.  Small-team pricing?                        -> Free up to 5 responders
+  Q10. Native alerting integrations in MVP?       -> Grafana / Alertmanager,
+                                                     AWS CloudWatch
+
+Actions: updated requirement.md to v0.3.
+- Email-only subscribers in MVP (double opt-in, one-click unsubscribe,
+  per-component choice); RSS, webhook and SMS added as a Phase 2 requirement.
+- Plan table added to section 11.1:
+    Free  — up to 5 responders; all core incident features, Slack, Jira, all
+            MVP alert sources, one status page on a Firebreak address,
+            unlimited Viewers.
+    Paid  — per seat from 6+; adds single sign-on and user provisioning,
+            status page custom domain and branding, external-message
+            approvals, reporting dashboards, longer audit log.
+  Going over 5 responders on Free prompts an upgrade but never locks anyone
+  out of an active incident.
+  (The Free/Paid feature split was the assistant's suggestion, flagged for
+  the user to review.)
+- MVP alert sources: generic webhook, Grafana alerting, Prometheus
+  Alertmanager, AWS CloudWatch; Datadog and New Relic moved to Phase 2.
+- Decision Log extended to D10. No open questions remain.
+
+Question asked: Move on to the architecture and tech design, or stop here?
+
+
+------------------------------------------------------------------------------
+TURN 4 — USER
+------------------------------------------------------------------------------
+Create a conversation.txt for this conversation and store it in the project
+directory in a valid folder
+
+------------------------------------------------------------------------------
+TURN 4 — ASSISTANT
+------------------------------------------------------------------------------
+Actions: created this file at firebreak/docs/conversation.txt.
+
+
+==============================================================================
+DECISION SUMMARY
+==============================================================================
+D1   First chat integration ............. Slack
+D2   On-call scheduling ................. Integrations only
+D3   Public status page in MVP .......... Yes
+D4   Deployment model ................... SaaS only
+D5   First issue tracker ................ Jira
+D6   Blameless PIRs ..................... Gentle nudges
+D7   Pricing ............................ Per responder seat
+D8   Status page subscribers (MVP) ...... Email only
+D9   Small-team pricing ................. Free up to 5 responders
+D10  Native alerting (MVP) .............. Grafana / Alertmanager, AWS CloudWatch
+
+Current project layout:
+  firebreak/
+    requirement.md        (Draft v0.3)
+    docs/
+      conversation.txt    (this file)
+
+Next step offered: architecture and tech design.

@@ -1,0 +1,261 @@
+FIREBREAK — PROJECT CONVERSATION LOG #2: MODULE SCAFFOLD
+========================================================
+Date: 2026-12-03
+Participants: User, Claude (AI assistant, Claude Code)
+Related files: ../requirement.md
+               conversation.txt (log #1: writing the requirements)
+               superpowers/specs/2026-12-03-module-scaffold-design.md
+               superpowers/plans/2026-12-03-module-scaffold.md
+               ../README.md
+
+This is a record of the conversation that set up Firebreak's codebase as
+separate modules. User messages are quoted as written; assistant turns are
+summarised with the actions taken and the questions asked.
+
+
+------------------------------------------------------------------------------
+TURN 1 — USER
+------------------------------------------------------------------------------
+refer @firebreak/requirement.md and create separate modules for the
+application where we will work separately. We need to create a web app for
+this using react and java. For now just create separate modules
+
+------------------------------------------------------------------------------
+TURN 1 — ASSISTANT
+------------------------------------------------------------------------------
+Actions:
+- Read requirement.md (v0.3) and docs/conversation.txt.
+- Checked installed tools: Java 25, Node 24, npm 11, git present; Maven and
+  Gradle NOT installed (so the build would use the Maven wrapper).
+
+Findings shared:
+- The public status page must be served separately from the main app
+  (NFR-08a), so it is a second frontend app whatever the backend split.
+- The requirements already group into product areas: incidents, people and
+  paging, services and alerts, communications and status page, actions,
+  timeline and PIR, reporting, admin, integrations.
+
+Question asked: how should the backend be split?
+  1. One Spring Boot app split into Maven modules, one per area
+     (recommended: one deployable, one database, simple in-process events
+     for the automatic timeline, can split into services later).
+  2. Separate microservices per area (stricter boundaries, but service-to-
+     service calls, distributed events and multi-service setup from day one).
+
+
+------------------------------------------------------------------------------
+TURN 2 — USER
+------------------------------------------------------------------------------
+One app, modules
+
+------------------------------------------------------------------------------
+TURN 2 — ASSISTANT
+------------------------------------------------------------------------------
+Actions: wrote the short design doc at
+docs/superpowers/specs/2026-12-03-module-scaffold-design.md.
+
+Design contents:
+- Backend (Maven multi-module): firebreak-common (shared kernel), 12 area
+  modules — incident, people, catalog, context, comms, statuspage, actions,
+  timeline, pir, reporting, admin, integrations — and firebreak-app (starts
+  everything; the only module that depends on all others).
+- Module rules: package root com.firebreak.<area>; an "api" package (public)
+  and an "internal" package (private); feature modules depend only on
+  common; cross-area communication through domain events.
+- Frontend (npm workspaces): apps/web (one folder per area), apps/status-page
+  (static build for a CDN), packages/shared (shared TS types).
+- Stack calls: Java 25, Spring Boot, Maven via wrapper, Actuator health
+  check, no database yet (PostgreSQL + Flyway come with the first feature),
+  Vite + React + TypeScript + React Router, git init with nothing committed.
+- "Done" means: backend builds and starts healthy, both frontends build,
+  README lists modules and owners.
+
+Question asked: approve the layout so it can be scaffolded?
+
+
+------------------------------------------------------------------------------
+TURN 3 — USER
+------------------------------------------------------------------------------
+Approve, build it
+
+------------------------------------------------------------------------------
+TURN 3 — ASSISTANT
+------------------------------------------------------------------------------
+Actions:
+- Looked up current versions: Spring Boot 4.2.0, Spring Modulith 2.2.0,
+  Maven 3.9.16, wrapper 3.3.4, create-vite 9.4.0, React 19, React Router 8.
+- Updated the design doc: Spring Boot 4.2.0 (the latest stable, as the
+  design said) and Spring Modulith 2.2.0 added to check module boundaries
+  (Maven alone cannot stop a module using another module's internal
+  package, since Java packages are public).
+- Wrote the implementation plan at
+  docs/superpowers/plans/2026-12-03-module-scaffold.md with 4 tasks:
+    1. Repo setup, backend parent POM, Maven wrapper, common and app modules,
+       with a health-check test.
+    2. The 12 area modules and a module boundary test.
+    3. Frontend workspaces (web, status-page, shared).
+    4. README and final checks.
+  Plus a "review focus" list: Windows checkout without Maven, wrong JDK,
+  cross-module internal access, starting with no database, status page
+  served from a CDN path.
+
+Question asked: does the plan look right, and run it "Native" (Claude does
+it in this session, one review at the end) or "Subagent-driven" (a fresh
+implementer and reviewer per task)?
+
+
+------------------------------------------------------------------------------
+TURN 4 — USER
+------------------------------------------------------------------------------
+Looks good, Native
+
+------------------------------------------------------------------------------
+TURN 4 — ASSISTANT
+------------------------------------------------------------------------------
+Executed the plan task by task, writing each test first and watching it fail
+before making it pass.
+
+Task 1 — repo, parent, common, app
+- git init (branch "main"), .gitignore, .gitattributes (mvnw LF, *.cmd CRLF).
+- Downloaded Maven 3.9.16 (checksum verified) to a temp folder only to
+  generate the wrapper: backend/mvnw, mvnw.cmd, .mvn/wrapper/.
+- Parent POM: Spring Boot 4.2.0 parent, Java 25, Modulith BOM, enforcer rule
+  requiring JDK 25+ with a clear message.
+- firebreak-common: DomainEvent interface.
+- firebreak-app: FirebreakApplication, application.yml, HealthEndpointTest.
+  Test failed first ("Unable to find a @SpringBootConfiguration"), then
+  passed: /actuator/health returns UP with no database.
+
+Task 2 — 12 area modules and boundary test
+- Generated the 12 modules: pom, root package-info (@ApplicationModule),
+  api/package-info (@NamedInterface "api"), internal/package-info.
+- ModuleStructureTest: Modulith verify() plus a check that every area is a
+  detected module.
+- Debugging: the first failure was a bug in the test itself (toString() of a
+  package prints a description, not the name); fixed with getName().
+- Probed whether marker classes were needed — they were not
+  (package-info is enough), so none were kept.
+- Proved the test can fail: dropping firebreak-people from the app fails it
+  naming com.firebreak.people; a deliberate incident -> people.internal
+  reference fails with "Module 'incident' depends on non-exposed type ...".
+- Result: 15 reactor entries, BUILD SUCCESS, 3/3 tests.
+
+Task 3 — frontend
+- create-vite (react-ts) for apps/web and apps/status-page; removed template
+  demo content; packages renamed @firebreak/web, @firebreak/status-page.
+- packages/shared: IncidentState (the lifecycle states from requirement §4
+  plus DECLINED), Severity as an org-defined string with DEFAULT_SEVERITIES
+  SEV1-SEV4 (because FR-DEC-03 makes severities configurable per org).
+- web: one folder per area under src/features/, a shared PlaceholderPage,
+  src/areas.tsx (route, nav label, page), routes.tsx, App shell with nav.
+- status-page: "Status" heading only; base './' so it loads from any CDN
+  path. Verified the build used "/assets" before the change and "./assets"
+  after.
+- npm install (0 vulnerabilities), npm run build and npm run lint pass.
+
+Task 4 — README and final checks
+- Wrote README.md: module table with owners and requirement sections,
+  module rules, frontend layout, build and run commands.
+- The README backend run command failed at first ("Unable to find a
+  suitable main class" on the parent POM); fixed with spring-boot.run.skip
+  (true in the parent, false in firebreak-app). After that the app started
+  and /actuator/health returned {"status":"UP"}.
+- Ran the web dev server and checked it in the browser: / redirects to
+  Incidents, nav routes work, no console errors.
+- Final full backend build, frontend build and lint all green.
+
+Final review (a fresh reviewer agent)
+- 0 critical, 2 important, 11 minor findings. Both important ones fixed:
+  1. The "only api is public" rule was not enforced: Spring Modulith treats a
+     module's root package as public. Added an ArchUnit test
+     (areaRootPackagesHoldNoTypes) that only allows package-info in a
+     module's root package; it failed on a probe class, then passed.
+     README updated. Suite: 4/4 tests.
+  2. mvnw would be committed without the executable bit (Windows repo).
+     Staged it with "git add --chmod=+x backend/mvnw" (index shows 100755).
+- README also notes the boundary test only runs when firebreak-app is built.
+
+Decisions made on the user's behalf (rulings):
+- Spring Boot 4.2.0 and Spring Modulith (design updated).
+- Severity in the shared package is a string, not a fixed SEV1-SEV4 type.
+- No marker classes (not needed).
+- spring-boot.run.skip fix so the README run command works.
+- Kept oxlint (what the current Vite template ships) instead of ESLint.
+- Area list in its own file to avoid a circular import.
+- Nothing committed, per the design; only backend/mvnw is staged.
+
+Deferred minor findings:
+- Switch spring-boot-starter-web (deprecated in Boot 4.2) to
+  spring-boot-starter-webmvc.
+- Add a checksum for the Maven download in maven-wrapper.properties.
+- Status page needs a trailing slash on its CDN URL; asset paths need rework
+  once it has its own pages.
+- Require Node 24 (engines / .nvmrc).
+- @firebreak/shared is not imported by either app yet.
+- No lint rule stopping web feature folders importing each other's files.
+- .gitignore ".env.*" would hide a future .env.example.
+- Both apps' index.html files start with a UTF-8 BOM.
+- Design doc says Modulith is test-only, but its annotations are a normal
+  dependency; doc needs a one-line update.
+- No Vite dev proxy to the backend yet (CORS on the first API call).
+
+Offered next: make the first commit.
+
+
+------------------------------------------------------------------------------
+TURN 5 — USER
+------------------------------------------------------------------------------
+Create a conversation.txt file of this conversation and store it in the docs
+folder create a separate txt file for this conversation
+
+------------------------------------------------------------------------------
+TURN 5 — ASSISTANT
+------------------------------------------------------------------------------
+Actions: created this file at firebreak/docs/conversation-2-module-scaffold.txt,
+kept separate from conversation.txt (log #1).
+
+
+==============================================================================
+DECISION SUMMARY
+==============================================================================
+S1   Backend split ...................... One Spring Boot app, Maven modules
+S2   Backend modules .................... common, incident, people, catalog,
+                                          context, comms, statuspage, actions,
+                                          timeline, pir, reporting, admin,
+                                          integrations, app
+S3   Module boundaries .................. api public / internal private /
+                                          root package holds only package-info;
+                                          enforced by ModuleStructureTest
+S4   Stack .............................. Java 25, Spring Boot 4.2.0,
+                                          Spring Modulith 2.2.0, Maven 3.9.16
+                                          via wrapper
+S5   Database ........................... None yet; PostgreSQL + Flyway with
+                                          the first feature
+S6   Frontend ........................... npm workspaces: apps/web,
+                                          apps/status-page, packages/shared;
+                                          Vite + React 19 + TS + React Router 8
+S7   Execution .......................... Native (inline), one final review
+S8   Commits ............................ None yet; backend/mvnw staged
+
+Current project layout:
+  firebreak/
+    requirement.md                 (Draft v0.3)
+    README.md                      modules, rules, build and run
+    .gitignore, .gitattributes
+    docs/
+      conversation.txt             (log #1: requirements)
+      conversation-2-module-scaffold.txt   (this file)
+      superpowers/specs/2026-12-03-module-scaffold-design.md
+      superpowers/plans/2026-12-03-module-scaffold.md
+    backend/
+      pom.xml, mvnw, mvnw.cmd, .mvn/
+      firebreak-common/  firebreak-incident/  firebreak-people/
+      firebreak-catalog/ firebreak-context/   firebreak-comms/
+      firebreak-statuspage/ firebreak-actions/ firebreak-timeline/
+      firebreak-pir/     firebreak-reporting/ firebreak-admin/
+      firebreak-integrations/ firebreak-app/
+    frontend/
+      package.json
+      apps/web/  apps/status-page/  packages/shared/
+
+Next step offered: make the first commit.

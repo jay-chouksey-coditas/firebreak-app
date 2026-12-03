@@ -1,0 +1,49 @@
+:root {
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  line-height: 1.5;
+  color: #1a1a1a;
+  background: #ffffff;
+}
+
+body {
+  margin: 0;
+}
+
+.shell {
+  display: flex;
+  min-height: 100vh;
+}
+
+.shell nav {
+  width: 13rem;
+  padding: 1rem;
+  border-right: 1px solid #e5e5e5;
+}
+
+.shell nav ul {
+  list-style: none;
+  margin: 1rem 0 0;
+  padding: 0;
+}
+
+.shell nav a {
+  display: block;
+  padding: 0.35rem 0.5rem;
+  border-radius: 4px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.shell nav a.active {
+  background: #f0f0f0;
+  font-weight: 600;
+}
+
+.shell main {
+  flex: 1;
+  padding: 1.5rem 2rem;
+}
+
+.muted {
+  color: #666666;
+}

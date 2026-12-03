@@ -1,0 +1,1 @@
+export { PirPage } from './PirPage'

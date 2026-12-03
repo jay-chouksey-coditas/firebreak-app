@@ -1,0 +1,9 @@
+spring:
+  application:
+    name: firebreak
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health

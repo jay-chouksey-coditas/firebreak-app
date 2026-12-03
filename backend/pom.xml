@@ -1,0 +1,151 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>4.2.0</version>
+        <relativePath/>
+    </parent>
+
+    <groupId>com.firebreak</groupId>
+    <artifactId>firebreak-parent</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+    <packaging>pom</packaging>
+    <name>Firebreak</name>
+    <description>Firebreak incident response platform - backend</description>
+
+    <modules>
+        <module>firebreak-common</module>
+
+        <!-- One module per product area -->
+        <module>firebreak-incident</module>
+        <module>firebreak-people</module>
+        <module>firebreak-catalog</module>
+        <module>firebreak-context</module>
+        <module>firebreak-comms</module>
+        <module>firebreak-statuspage</module>
+        <module>firebreak-actions</module>
+        <module>firebreak-timeline</module>
+        <module>firebreak-pir</module>
+        <module>firebreak-reporting</module>
+        <module>firebreak-admin</module>
+        <module>firebreak-integrations</module>
+
+        <!-- Assembles everything into the runnable app -->
+        <module>firebreak-app</module>
+    </modules>
+
+    <properties>
+        <java.version>25</java.version>
+        <spring-modulith.version>2.2.0</spring-modulith.version>
+        <!-- Only firebreak-app is runnable; it turns this back off. Lets `-am spring-boot:run` work. -->
+        <spring-boot.run.skip>true</spring-boot.run.skip>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.springframework.modulith</groupId>
+                <artifactId>spring-modulith-bom</artifactId>
+                <version>${spring-modulith.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>com.firebreak</groupId>
+                <artifactId>firebreak-common</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.firebreak</groupId>
+                <artifactId>firebreak-incident</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.firebreak</groupId>
+                <artifactId>firebreak-people</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.firebreak</groupId>
+                <artifactId>firebreak-catalog</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.firebreak</groupId>
+                <artifactId>firebreak-context</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.firebreak</groupId>
+                <artifactId>firebreak-comms</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.firebreak</groupId>
+                <artifactId>firebreak-statuspage</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.firebreak</groupId>
+                <artifactId>firebreak-actions</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.firebreak</groupId>
+                <artifactId>firebreak-timeline</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.firebreak</groupId>
+                <artifactId>firebreak-pir</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.firebreak</groupId>
+                <artifactId>firebreak-reporting</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.firebreak</groupId>
+                <artifactId>firebreak-admin</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.firebreak</groupId>
+                <artifactId>firebreak-integrations</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>enforce-build-env</id>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                        <configuration>
+                            <rules>
+                                <requireJavaVersion>
+                                    <version>[25,)</version>
+                                    <message>Firebreak needs JDK 25 or newer. Point JAVA_HOME at a JDK 25 install.</message>
+                                </requireJavaVersion>
+                                <banDuplicatePomDependencyVersions/>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>
