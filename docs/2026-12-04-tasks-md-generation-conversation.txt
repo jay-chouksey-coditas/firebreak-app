@@ -1,0 +1,106 @@
+CONVERSATION LOG - Firebreak: generating tasks.md for every backend module
+Date: 2026-12-04
+Project: firebreak-app (Firebreak incident-response platform, Spring Modulith backend)
+Note: this is a condensed record of the conversation (user requests, actions taken, results),
+not a word-for-word transcript. Subagent reports are summarised.
+
+======================================================================
+1. USER REQUEST
+======================================================================
+User: "Refer the firebreak-app path and look for requirement.md across the plan.md and
+create the tasks.md file before implementing the project in each module."
+
+======================================================================
+2. WHAT WAS DONE
+======================================================================
+- Moved the session into the firebreak-app project folder.
+- Located the documents: root requirement.md, plus per-module plan.md, specs.md and
+  test.md in each backend/firebreak-* folder (14 modules), docs/open-questions.md and the
+  module-scaffold spec/plan under docs/superpowers/.
+- Read requirement.md (v0.3: goals, lifecycle, FR/NFR tables, data model, phasing,
+  decision log D1-D10) and the full incident module docs as the reference sample.
+  Observed that plan.md is already an ordered task list with traceability to FR/NFR ids
+  and TC-* test ids.
+- Decided that tasks.md per module = a scannable, checkbox-based breakdown of plan.md with:
+    * status snapshot (exists vs missing)
+    * prerequisites / cross-module dependencies
+    * one entry per plan task: ID (<MOD>-Tnn), phase tag (MVP / v1 / later), requirements,
+      depends-on, deliverables, test ids, "done when"
+    * requirement coverage table + gaps
+    * out of scope / open items
+- Launched 7 background agents (2 modules each) to write the files in parallel.
+  Planning artifacts only: no code implemented, no other files modified.
+
+Module grouping:
+  common + app | admin + catalog | incident + people | integrations + comms |
+  actions + context | timeline + pir | statuspage + reporting
+
+======================================================================
+3. RESULT
+======================================================================
+14 files written, all at backend/firebreak-<module>/tasks.md (~2,576 lines, 245 tasks):
+
+  common 9 | app 11 | admin 18 | catalog 19 | incident 26 | people 17 | integrations 22
+  comms 14 | actions 20 | context 17 | timeline 14 | pir 23 | statuspage 17 | reporting 18
+
+Verified only that the files exist and counted tasks. Content was NOT read back, so
+requirement/test references are unchecked. Several agents did not read requirement.md or
+test.md in full (IDs came from specs.md/plan.md); one copied some TC ranges from plan.md.
+
+======================================================================
+4. ISSUES FOUND BY THE AGENTS (to resolve before implementing)
+======================================================================
+Shared-kernel / ownership
+- Several modules' Task 1 each create the same firebreak-common types (OrgId, UserId,
+  Actor, AuditEvent, exceptions, ...). Incident also adds admin.api/catalog.api slices.
+  Suggested order: common first, then admin and catalog, then the rest.
+- ClockConfig, ApiExceptionHandler and dependency-matrix ArchUnit rules are planned by
+  both common and app with different package paths. Needs one owner.
+- Shared Flyway location/naming, Clock bean and exception-to-HTTP advice have no owner in app.
+
+Contradictions between plans
+- Validation errors: 422 (catalog, timeline) vs 400 (admin, pir).
+- Missing If-Match: 428 (timeline) vs 400 (pir).
+- Catalog assumes AccessPolicy.allows/Permission and a 3-method Directory; admin defines
+  can/require with a 16-value Capability enum and an 11-method Directory.
+- Persistence: admin uses JdbcClient, catalog uses JPA; Flyway paths differ.
+- Dependency matrices differ between common §3.2 and app plan T01.
+
+Blocked / needs spec changes in other modules
+- app: no admin.api for session / one-time-link principal resolution; no client-visible
+  event marker or NOTIFY payload store (common has no task for it).
+- reporting: needs G-04 (incident team snapshot), G-11 (owning team on IncidentDeclared),
+  G-15 (createdAt on ActionConvertedToFollowUp), G-28 (common §3.8 event catalog mismatch),
+  G-30 (user anonymisation).
+- common G-09/G-10 (timeline visibility of IncidentEvents) and G-13 (403 vs 404) unresolved.
+
+Coverage gaps
+- No frontend tasks for comms, actions, context; statuspage frontend and NFR-10 (WCAG)
+  handed to a separate plan that does not exist yet.
+- statuspage: NFR availability/load/DAST/latency and APPR/CHAN/EDGE/DOM/MNT test families
+  unplanned; FR-COM-05 approval only has reserved enum values.
+- reporting: FR-RPT-04 and FR-RPT-05 have capture only, no query/REST/UI.
+- people: FR-ADM-06 "admin told afterwards" has no task; PERSON pages always DIRECT
+  (deviates from spec §3.4).
+- pir: FR-DOC-06 has no MVP task; PIR-T07 title says "blameless" but T17 holds that logic.
+- Later-phase FRs without tasks (read APIs only): FR-CTX-09, FR-DOC-09, FR-COM-09.
+- app: AC9 break-glass has no MVP task (v1).
+
+Plan typos
+- actions plan: "see Task 21" but plan ends at Task 19.
+- context plan: "persistence until Task 15" but persistence is Task 17.
+- integrations plan: T03 says events defined in "Task 19" but they are in T20.
+- incident plan: T17 cites FR-CTX-03 not in specs §2; NFR-09/NFR-020 used with two meanings.
+
+======================================================================
+5. SUGGESTED NEXT STEPS (offered to the user)
+======================================================================
+- Spot-check the tasks.md files against requirement.md.
+- Fix the typos and plan contradictions listed above.
+- Or start implementing a module (recommended order: common -> admin/catalog -> rest).
+
+======================================================================
+6. FOLLOW-UP REQUEST
+======================================================================
+User: "Create a conversation.txt for this conversation with an appropriate name and add it
+in docs folder" -> this file.

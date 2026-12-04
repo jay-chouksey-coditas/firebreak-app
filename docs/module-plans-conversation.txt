@@ -1,0 +1,64 @@
+Firebreak module plans - conversation record (2026-12-04)
+==========================================================
+
+REQUEST
+-------
+Read requirement.md and every module's specs.md and test.md, then write a
+plan.md in each backend module. Some plans may already be implemented; check
+and plan only the remaining work. Use subagents.
+
+WHAT WAS FOUND BEFORE STARTING
+------------------------------
+- 14 backend modules: common, app, incident, people, catalog, context, comms,
+  statuspage, actions, timeline, pir, reporting, admin, integrations.
+- Only the module scaffold is built (docs/superpowers/plans/2026-12-03-module-scaffold.md):
+  Maven structure, common.DomainEvent, FirebreakApplication, HealthEndpointTest,
+  ModuleStructureTest, and empty package-info files in the 12 feature modules.
+- No feature code or tests exist, so every plan covers nearly the whole module.
+
+WHAT WAS DONE
+-------------
+One subagent per module wrote backend/firebreak-<area>/plan.md in the
+superpowers writing-plans format (Current status, Global Constraints,
+Review Focus, TDD tasks traced to specs.md / test.md IDs). Nothing was run
+and nothing was committed.
+
+RESULTS
+-------
+module        tasks  notes
+common            9  kernel types, JSON contract, HTTP mapping, ArchUnit rules
+app              11  Clock, health, Postgres/Flyway, error mapping, security, push
+incident         26  includes shared kernel, admin/catalog slices, DB stack, web
+people           17  1-13 MVP, 14 blocked on adapters, 15-16 v1, 17 later
+catalog          19  JPA + Flyway + Testcontainers
+context          17  in-memory repos for MVP; Postgres task gated
+comms            14  task 1 gate; task 14 blocked on upstream modules
+statuspage       17  backend MVP only
+actions          19  JPA + Flyway; frontend left for a separate plan
+timeline         14  upstream mappers gated
+pir              23  JdbcClient; adapters in task 20 blocked
+reporting        18  task 0 gate; frontend in task 17
+admin            18  needs Postgres; frontend hand-off in task 18
+integrations     22  MVP only; ports and shim placeholders
+
+CROSS-CUTTING ISSUES NEEDING A DECISION
+---------------------------------------
+1. Dependency rule: the scaffold allows feature modules to depend only on
+   common, but most specs.md files need other modules. Plans use ports with
+   fakes and defer real adapters to a blocked task.
+2. common has only DomainEvent. Nearly every plan opens with a gate task adding
+   Actor, ids, AuditEvent, ApiError and exceptions. common's own plan owns these.
+3. Persistence is inconsistent: catalog/actions use JPA+Flyway, pir uses
+   JdbcClient, context/people/statuspage/timeline use in-memory repos for now.
+   Flyway migration ownership is unspecified. Adding a DB could break the
+   app's no-DB HealthEndpointTest.
+4. Spec conflicts resolved by assumption, e.g. pir returns 404 (not 403) on
+   restricted export; actions follows AC4 over section 3.1 on default priority.
+5. reporting needs spec-owner changes for G-04, G-11, G-15, G-28, G-30.
+6. api.events / api.spi need their own @NamedInterface or Modulith treats
+   them as internal.
+
+PROCESS GAP
+-----------
+The statuspage subagent did not read requirement.md or the scaffold plan in
+full. Offered to cross-check that plan against requirement.md; no answer yet.
