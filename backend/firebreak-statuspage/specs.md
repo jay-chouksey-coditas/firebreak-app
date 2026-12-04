@@ -12,7 +12,7 @@ The public, Firebreak-hosted status page that tells customers what is broken and
 
 **In scope**
 
-- StatusPage per org: Firebreak subdomain (all plans), custom domain and branding (paid, v1) (FR-COM-04c, §11.1).
+- One StatusPage per org on every plan, in MVP and v1 (decision A5): Firebreak subdomain (all plans), custom domain and branding (paid, v1) (FR-COM-04c, §11.1).
 - Components mapped to catalog services, with manually set states and a suggested state from open incidents (FR-COM-04a).
 - Public incidents and public updates, drafted and published from inside the incident, using comms external templates (FR-COM-03) and comms approval (FR-COM-05, v1).
 - Incident history on the public page (FR-COM-04).
@@ -61,11 +61,12 @@ Ids are `record`s wrapping `UUID` in `statuspage.api`: `StatusPageId`, `Componen
 
 | Entity | Key attributes | Invariants |
 |--------|----------------|------------|
-| **StatusPage** | id, orgId, name, `subdomainSlug`, customDomain (hostname, `DomainStatus`) [v1], branding (logoFile, primaryColour, accentColour) [v1], `severityStateMapping` (severity rank → ComponentState), `siteKey` (opaque, used for CDN paths and public API), lastPublishedVersion, lastPublishStatus | Exactly one page per org in MVP (§11.1). Slug unique across Firebreak, 3–40 chars `[a-z0-9-]`. Custom domain and branding only stored/published while plan allows (§11.1). Brand colours must pass 4.5:1 contrast against the text colour used on them (NFR-10). |
+| **StatusPage** | id, orgId, name, `subdomainSlug`, customDomain (hostname, `DomainStatus`) [v1], branding (logoFile, primaryColour, accentColour) [v1], `severityStateMapping` (severity rank → ComponentState), `siteKey` (opaque, used for CDN paths and public API), lastPublishedVersion, lastPublishStatus | Exactly one page per org on every plan, in MVP and v1 (decision A5). Slug unique across Firebreak, 3–40 chars `[a-z0-9-]`. Custom domain and branding only stored/published while plan allows (§11.1). Brand colours must pass 4.5:1 contrast against the text colour used on them (NFR-10). |
 | **Component** | id, pageId, name, description, displayOrder, `serviceIds` (set of catalog `ServiceId`), state (`ComponentState`), stateChangedAt, stateChangedBy | Name unique per page. A service may map to several components and vice versa. Every state change records actor, time and optional incidentId. |
 | **PublicIncident** | id (public, distinct from `IncidentId`), pageId, incidentId, publicTitle, componentIds, publicStatus (`INVESTIGATING / IDENTIFIED / MITIGATED / RESOLVED`), firstPublishedAt, resolvedAt | At most one per (page, incident). Created only by the first published update — never automatically. ≥1 component. Never exposes internal title, `IncidentId`, severity or responders. |
-| **PublicUpdate** | id, publicIncidentId (null until first publish), incidentId, publicStatus, body (plain text + limited Markdown), componentIds, templateId?, authorId, state (`PublicUpdateState`), approvalRef? [v1], approvedBy? [v1], publishedAt | Body 1–5,000 chars. Published updates are immutable (corrections are new updates). |
-| **StatusPageSubscriber** | id, pageId, channel (`EMAIL` MVP; `SMS`, `WEBHOOK` v1), address (email / E.164 phone / https URL), `allComponents` (bool), componentIds, state (`SubscriberState`), confirmTokenHash + expiresAt, manageTokenHash, confirmedAt, unsubscribedAt, unsubscribeReason (`USER`, `ADMIN`, `HARD_BOUNCE`, `COMPLAINT`), softBounceCount | Unique per (page, channel, address). `allComponents` xor non-empty componentIds. Tokens stored only as SHA-256 hashes. Free and unlimited (§11.1). |
+| **PublicUpdate** | id, publicIncidentId (null until first publish), incidentId, publicStatus, body (plain text + limited Markdown), componentIds, templateId?, authorId, state (`PublicUpdateState`), approvalRef? [v1], approvedBy? [v1], approvalBypassed (bool) [v1], publishedAt | Body 1–5,000 chars. Published updates are immutable: no edit, no delete (decision E7). A mistake is corrected by publishing a new update. |
+| **StatusPageSubscriber** | id, pageId, channel (`EMAIL` MVP; `SMS`, `WEBHOOK` v1), address (email / E.164 phone / https URL), `allComponents` (bool), componentIds, state (`PENDING`, `CONFIRMED`, `EXPIRED`), confirmTokenHash + expiresAt, manageTokenHash, confirmedAt, softBounceCount | Unique per (page, channel, address). `allComponents` xor non-empty componentIds. Tokens stored only as SHA-256 hashes. Free and unlimited (§11.1). No row is kept for an unsubscribed address (decision E8, §3.4). |
+| **SuppressionEntry** | pageId, channel, addressHash (HMAC-SHA-256 of the normalised address with a server-side key), reason (`USER`, `ADMIN`, `HARD_BOUNCE`, `COMPLAINT`), suppressedAt | Unique per (page, channel, addressHash). Holds no plain address. Nothing is sent to a suppressed address except a confirmation the person asks for by signing up again (decision E8). |
 | **ScheduledMaintenance** [v1] | id, pageId, title, body, componentIds, scheduledStart, scheduledEnd, `autoSetComponentState` (bool), state (`MaintenanceState`), updates (time, body) | start < end; ≥1 component. |
 
 `ComponentState` (FR-COM-04a): `OPERATIONAL`, `DEGRADED_PERFORMANCE`, `PARTIAL_OUTAGE`, `MAJOR_OUTAGE`, `UNDER_MAINTENANCE`.
@@ -86,12 +87,14 @@ Any state may move to any other state by a manual action (Admin or Responder). N
 
 ```
 DRAFT ──publish (no approval needed)──────────────► PUBLISHED
-  │ └─publish (approval on, v1)──► PENDING_APPROVAL ──approved──► PUBLISHED
+  │ └─publish (approval on, v1)──► PENDING_APPROVAL ──approved or IC bypass──► PUBLISHED
   │                                     └──rejected──► DRAFT (with reviewer comment)
   └──discard──► DISCARDED
 ```
 
 - Approval is needed when the org has external approval enabled in `comms` and the plan allows it (FR-COM-05, §11.1).
+- Approval rules belong to `comms` (decision E3): one approval from any listed approver, no self-approval. **SEV1 bypass [v1]:** the IC can publish with a bypass reason. Statuspage requests approval if none is pending, then calls `ApprovalService.bypass(requestId, reason)`; comms checks that the incident is SEV1 (rank 1) and the caller is the current IC, audits it and tells the approvers. On `ApprovalDecided(BYPASSED)` the update is published with `approvalBypassed = true`.
+- `PUBLISHED` is final (decision E7). There is no edit or delete of a published update; to correct it, the author posts a new update, which may keep the same status. The authoring UI offers "Post a correction", which opens a new draft pre-filled with the old update's status, components and body.
 - On PUBLISHED: create `PublicIncident` if missing, set its `publicStatus`/`componentIds` from the update, set `resolvedAt` when status is `RESOLVED`. A later non-resolved update re-opens it (matches incident re-open, §4).
 
 ### 3.4 Subscriber states (FR-COM-04b)
@@ -105,10 +108,12 @@ EXPIRED ── sign up again ──► PENDING
 ```
 
 - Only `CONFIRMED` subscribers receive notifications.
+- **Retention (decision E8):** `UNSUBSCRIBED` is not kept as a subscriber row. On unsubscribe (user, admin, hard bounce or complaint) the row is deleted and only a `SuppressionEntry` (hashed address + reason) remains, so no further mail is sent. `EXPIRED` rows are deleted 30 days after their token expired, by a daily job. Signing up again works as before (new double opt-in); confirming removes the suppression entry.
 - Delivery feedback (from `integrations`, see `SubscriberDeliveryFeedback`): a **hard bounce** or **spam complaint** moves the subscriber to `UNSUBSCRIBED` with that reason. A **soft bounce** increments `softBounceCount`; 3 soft bounces in a row also unsubscribe (`HARD_BOUNCE`); any successful delivery resets the count. *Design decision:* stops sending to dead or unwilling addresses, which protects deliverability for every org on the shared email provider. The address can sign up again later (new double opt-in).
 - *Design decision:* confirm token valid 7 days; rationale: covers weekends and slow inboxes.
 - Sign-up for an existing address never reveals its state; it re-sends confirmation if PENDING/EXPIRED/UNSUBSCRIBED, and does nothing visible if CONFIRMED.
 - v1: `WEBHOOK` confirms when a verification POST to the URL returns 2xx; `SMS` confirms with a 6-digit code typed on the page (*Design decision:* the same double opt-in idea per channel).
+- v1 SMS countries (decision E9): SMS sign-up is accepted only for numbers in a platform-wide country allow-list; other numbers get 400 `SMS_COUNTRY_NOT_SUPPORTED`. Any extra per-country opt-in rules are set in v1 with the chosen SMS vendor.
 
 ### 3.5 Scheduled maintenance [v1] (FR-COM-04d)
 
@@ -125,7 +130,8 @@ EXPIRED ── sign up again ──► PENDING
 | `StatusPageService` | `StatusPageView create(OrgId, String name, String slug)`; `update(StatusPageId, StatusPageSettings)`; `Optional<StatusPageView> findForOrg(OrgId)`; `republish(StatusPageId)` | REST, admin UI |
 | `ComponentService` | `ComponentView create(StatusPageId, ComponentDraft)`; `update(ComponentId, ComponentDraft)`; `delete(ComponentId)`; `reorder(StatusPageId, List<ComponentId>)`; `setState(ComponentId, ComponentState, String reason, Optional<IncidentId>)`; `List<ComponentView> list(StatusPageId)` | REST |
 | `ComponentSuggestionQuery` | `List<ComponentSuggestion> forIncident(IncidentId)`; `List<ComponentSuggestion> forPage(StatusPageId)` — `ComponentSuggestion(componentId, currentState, suggestedState, List<IncidentId> basedOn)` | REST, incident page panel |
-| `PublicUpdateService` | `PublicUpdateView createDraft(IncidentId, PublicStatus, Optional<TemplateId>)`; `updateDraft(PublicUpdateId, PublicUpdateDraft)`; `PublishResult publish(PublicUpdateId)` (`PUBLISHED` or `PENDING_APPROVAL`); `discard(PublicUpdateId)` | REST |
+| `PublicUpdateService` | `PublicUpdateView createDraft(IncidentId, PublicStatus, Optional<TemplateId>)`; `updateDraft(PublicUpdateId, PublicUpdateDraft)`; `PublishResult publish(PublicUpdateId, Optional<String> bypassReason)` (`PUBLISHED` or `PENDING_APPROVAL`; bypass reason v1, SEV1 IC only, §3.3); `discard(PublicUpdateId)` (drafts only). No method edits a published update (E7) | REST |
+| `PublicUpdateBulkQuery` [v1] | `Page<PublicUpdateSummary> page(OrgId, Cursor, int size)` — first public update per incident (decision H4) | `reporting` rebuild job only (system caller) |
 | `PublicIncidentQuery` | `Optional<PublicIncidentView> findByIncident(IncidentId)` (with published updates) | `timeline`, `actions` (checklist start-up check), `reporting` (read-only). Not `pir`: pir may not depend on statuspage (common §3.2) |
 | `MaintenanceService` [v1] | `schedule(StatusPageId, MaintenanceDraft)`; `update(...)`; `cancel(MaintenanceId)`; `completeEarly(MaintenanceId)`; `postUpdate(MaintenanceId, String body)` | REST |
 
@@ -145,6 +151,7 @@ Implemented by `integrations` or app infrastructure (common §3.4). Statuspage n
 | `StatusEmailSender` | `void send(StatusEmail)` — `StatusEmail(to, subject, htmlBody, textBody, listUnsubscribeUrl, listUnsubscribePostUrl, idempotencyKey)` | MVP |
 | `StatusSmsSender` | `void send(String e164, String text, String idempotencyKey)` | v1 |
 | `StatusWebhookSender` | `WebhookResult post(URI url, String jsonBody, String signingSecretRef, String idempotencyKey)` | v1 |
+| `SignupQueue` | `List<QueuedSignup> poll(int max)`; `void ack(String queueMessageId)` — `QueuedSignup(queueMessageId, siteKey, channel, address, allComponents, componentIds, receivedAt)`. Reads sign-ups that the edge function stored while the API was down (§4.3) | v1 |
 
 ### 4.3 Static publishing pipeline (NFR-08a)
 
@@ -174,7 +181,9 @@ Implemented by `integrations` or app infrastructure (common §3.4). Statuspage n
 - *Design decision:* status sites use a separate apex domain and DNS provider from the main app, so they do not share failure domains (NFR-01, NFR-08a).
 - Full republish (all files) on app release, branding change, slug/domain change, or admin "Republish".
 
-**Subscriber sign-up path.** Sign-up, confirm, unsubscribe and preference changes are the only calls from the public page to Firebreak; they go to the public endpoints (§7.2). If the API is unreachable, the page still renders fully, and the form shows "Subscriptions are temporarily unavailable. Please try again later." *Design decision:* NFR-08a covers reachability of the page, not sign-up; a separate always-on sign-up path is an Open question.
+**Subscriber sign-up path.** Sign-up, confirm, unsubscribe and preference changes are the only calls from the public page to Firebreak; they go to the public endpoints (§7.2). Decision E6:
+- **MVP:** if the API is unreachable, the page still renders fully, and the form shows "Subscriptions are temporarily unavailable. Please try again later."
+- **v1:** sign-up goes to an edge function on the status host (CDN side, outside the main app). If the API does not answer, the edge function writes the sign-up to a durable queue and returns the same 202. When the API is back, a statuspage worker drains the queue through `SignupQueue` and handles each item exactly like a normal sign-up (rate limits, suppression check, double opt-in), so the confirmation email goes out then. Only sign-up is queued; confirm, unsubscribe and preference changes still need the API.
 
 ---
 
@@ -185,14 +194,14 @@ All implement `DomainEvent`; incident-scoped ones implement `IncidentEvent`. Eve
 | Event | Fields | Type | Push |
 |-------|--------|------|------|
 | `ComponentStateChanged` | orgId, pageId, componentId, componentName, from, to, reason, `@Nullable incidentId`, actor, occurredAt | DomainEvent | yes |
-| `PublicUpdatePublished` | orgId, incidentId, pageId, publicIncidentId, updateId, publicStatus, body, componentIds, authorId, `@Nullable approvedBy`, audience = `EXTERNAL_PUBLIC`, firstUpdate (bool), actor, occurredAt | IncidentEvent | yes |
+| `PublicUpdatePublished` | orgId, incidentId, pageId, publicIncidentId, updateId, publicStatus, body, componentIds, authorId, `@Nullable approvedBy`, approvalBypassed (bool) [v1], audience = `EXTERNAL_PUBLIC`, firstUpdate (bool), actor, occurredAt | IncidentEvent | yes |
 | `PublicUpdateSubmittedForApproval` [v1] | orgId, incidentId, updateId, approvalRef, authorId, actor, occurredAt | IncidentEvent | yes |
 | `MaintenanceScheduled` [v1] | orgId, pageId, maintenanceId, title, componentIds, scheduledStart, scheduledEnd, actor, occurredAt | DomainEvent | no |
 | `MaintenanceStateChanged` [v1] | orgId, pageId, maintenanceId, from, to, actor, occurredAt | DomainEvent | no |
 | `StatusPageSnapshotPublished` | orgId, pageId, version, publishedAt | DomainEvent | yes (admin UI) |
 | `StatusPageSnapshotFailed` | orgId, pageId, version, attempts, errorSummary, occurredAt | DomainEvent | yes (admin UI) |
 
-FR-COM-08 is met by `timeline` recording `PublicUpdatePublished` (author, audience, time). `ComponentStateChanged` with a non-null `incidentId` should also be recorded by `timeline`. `actions` consumes `PublicUpdatePublished` to auto-complete "post external update" checklist items (actions may depend on statuspage, common §3.2).
+FR-COM-08 is met by `timeline` recording `PublicUpdatePublished` (author, audience, time). `ComponentStateChanged` with a non-null `incidentId` should also be recorded by `timeline`. `actions` consumes `PublicUpdatePublished` to auto-complete "post external update" checklist items (actions may depend on statuspage, common §3.2). `PublicUpdatePublished` does not reset comms' internal update cadence and is not the "first stakeholder update" (decisions E1, E10); `reporting` measures the first public update (`firstUpdate = true`) as its own metric.
 
 ---
 
@@ -204,7 +213,7 @@ Names match the owning modules' specs (common §3.8).
 |------|-------|----------|
 | `incident` | `IncidentDeclared`, `IncidentSeverityChanged`, `AffectedServicesChanged`, `IncidentStateChanged` | No writes. UI re-fetches suggestions (incident page already receives these pushes). On `IncidentStateChanged` to Resolved with a non-resolved public incident: flag "post a resolved update" in the incident panel. |
 | `catalog` | `ServiceArchived` | Remove the service from every `Component.serviceIds`; component itself stays. |
-| `comms` [v1] | `ApprovalDecided(requestId, subjectType, subjectId, decision, decidedBy, comment?)` with `subjectType = "statuspage.public-update"` | `APPROVED` → move the matching `PublicUpdate` to PUBLISHED (after `isApproved(subject, content)` confirms the content hash); `REJECTED` → back to DRAFT with the comment. |
+| `comms` [v1] | `ApprovalDecided(requestId, subjectType, subjectId, decision, decidedBy, comment?)` with `subjectType = "statuspage.public-update"` | `APPROVED` or `BYPASSED` (SEV1 IC bypass, E3) → move the matching `PublicUpdate` to PUBLISHED (after `isApproved(subject, content)` confirms the content hash; set `approvalBypassed` for `BYPASSED`); `REJECTED` → back to DRAFT with the comment. |
 | `comms` [v1] | `ApprovalCancelled(requestId, subjectType, subjectId)` | Matching `PENDING_APPROVAL` update returns to DRAFT. |
 | `admin` | `PlanChanged(orgId, oldPlan, newPlan, purchasedSeats)` | On downgrade to Free: stop publishing custom domain/branding (`SiteHosting.unbind` custom host), republish. Data kept for re-upgrade. |
 | `admin` | `RetentionPolicyChanged` | Apply the org's incident-data retention to public incidents and history (NFR-11). Admin has no organisation-deletion event (admin §13 A5). |
@@ -217,8 +226,8 @@ Names match the owning modules' specs (common §3.8).
 
 | Method & path | Purpose | Min role |
 |---------------|---------|----------|
-| `GET /status-pages` | Org's page(s) | Viewer |
-| `POST /status-pages` | Create `{name, subdomainSlug}`; 409 if org already has one | Admin |
+| `GET /status-pages` | Org's page (at most one, A5) | Viewer |
+| `POST /status-pages` | Create `{name, subdomainSlug}`; 409 if org already has one, on every plan (A5) | Admin |
 | `PATCH /status-pages/{pageId}` | Name, slug, `severityStateMapping`, branding colours [v1] | Admin |
 | `PUT /status-pages/{pageId}/logo` [v1] | Upload logo (PNG/SVG, ≤ 512 KB) | Admin |
 | `PUT / GET / DELETE /status-pages/{pageId}/custom-domain` [v1] | Set hostname → DNS records; check status; remove. 403 `PLAN_REQUIRED` on Free | Admin |
@@ -228,15 +237,17 @@ Names match the owning modules' specs (common §3.8).
 | `PATCH / DELETE /status-pages/{pageId}/components/{componentId}` | Edit name, description, services / delete | Admin |
 | `PUT /status-pages/{pageId}/components/order` | Reorder | Admin |
 | `PUT /status-pages/{pageId}/components/{componentId}/state` | `{state, reason?, incidentId?}` | Responder |
-| `GET /status-pages/{pageId}/subscribers?channel=&state=&q=` | Paged list, counts per state | Admin |
-| `DELETE /status-pages/{pageId}/subscribers/{subscriberId}` | Remove → UNSUBSCRIBED | Admin |
+| `GET /status-pages/{pageId}/subscribers?channel=&state=&q=` | Paged list (`PENDING`, `CONFIRMED`, `EXPIRED`), counts per state plus the suppressed count | Admin |
+| `DELETE /status-pages/{pageId}/subscribers/{subscriberId}` | Remove: row deleted, suppression entry added (E8) | Admin |
 | `GET / POST /status-pages/{pageId}/maintenances` [v1] | List / schedule | Viewer / Responder |
 | `PATCH /…/maintenances/{id}`, `POST /…/{id}/cancel`, `POST /…/{id}/complete`, `POST /…/{id}/updates` [v1] | Edit, cancel, end early, post note | Responder |
 | `GET /incidents/{incidentId}/status-page` | Public incident, published updates, drafts, suggestions | Viewer + `canView` |
 | `POST /incidents/{incidentId}/status-page/drafts` | `{publicStatus, templateId?}`; body pre-filled from comms external template | Responder + `canEdit` |
 | `PATCH /incidents/{incidentId}/status-page/drafts/{updateId}` | Edit title (first update only), body, components, status | Responder + `canEdit` |
-| `POST /incidents/{incidentId}/status-page/drafts/{updateId}/publish` | 200 `PUBLISHED` or 202 `PENDING_APPROVAL` | Responder + `canEdit` |
+| `POST /incidents/{incidentId}/status-page/drafts/{updateId}/publish` | Body `{bypassReason?}` [v1]. 200 `PUBLISHED` or 202 `PENDING_APPROVAL`. With `bypassReason` on a draft or a `PENDING_APPROVAL` update: SEV1 IC bypass through comms (E3); 403 if not allowed | Responder + `canEdit` |
 | `DELETE /incidents/{incidentId}/status-page/drafts/{updateId}` | Discard | Responder + `canEdit` |
+
+`PATCH` or `DELETE` on a published update returns 409 (E7); corrections are new drafts.
 
 ### 7.2 Public, unauthenticated (`/api/v1/public/status-pages/{siteKey}`)
 
@@ -262,10 +273,10 @@ Tokens travel in the URL fragment on the static page (`#token=…`) so they neve
 |-------------------|---------|
 | `/status-page` (overview) | Live page link, overall status, last publish version/time and failures (`StatusPageSnapshot*` pushes), "Republish", setup checklist if no page yet |
 | `/status-page/components` | Ordered list, state selector per component (icon + text), suggested state with "Apply" and the incidents it is based on, service mapping (catalog picker), add/edit/delete/reorder |
-| `/status-page/subscribers` | Counts by state/channel, search by address, remove |
+| `/status-page/subscribers` | Counts by state/channel and suppressed count, search by address, remove |
 | `/status-page/maintenance` [v1] | Calendar/list, schedule form (components, window, auto-state), cancel/end early |
 | `/status-page/settings` | Name, slug, severity→state mapping; custom domain with DNS instructions and status [v1]; logo/colours with contrast check and preview [v1]; plan upsell on Free |
-| `IncidentStatusPagePanel` (exported, rendered on the incident page) | Suggested component states with one-click apply; draft editor (status picker, template picker from comms, components, body, live preview as customers will see it); Publish / Submit for approval [v1]; published updates list; "resolved, post a final update" prompt |
+| `IncidentStatusPagePanel` (exported, rendered on the incident page) | Suggested component states with one-click apply; draft editor (status picker, template picker from comms, components, body, live preview as customers will see it); Publish / Submit for approval [v1]; for the IC on SEV1, "Publish now (bypass approval)" with a required reason [v1]; published updates list (read-only, each with "Post a correction"); "resolved, post a final update" prompt |
 
 ### 8.2 Public app — `frontend/apps/status-page/`
 
@@ -298,7 +309,7 @@ Behaviour: fetch `data/summary.json` on load and every 60 s; on fetch failure ke
 | Module | Why |
 |--------|-----|
 | `common` | Ids, `DomainEvent`/`IncidentEvent`, `Actor`, `AuditEvent`, `RequestContext`, exceptions |
-| `admin` | Org RBAC, plan/entitlements (`Entitlements`: custom domain, branding, `maxStatusPages`), `PlanChanged`, `RetentionPolicyChanged` |
+| `admin` | Org RBAC, plan/entitlements (`Entitlements`: custom domain, branding, `maxStatusPages` = 1 on every plan, A5), `PlanChanged`, `RetentionPolicyChanged` |
 | `catalog` | Service lookup for component ↔ service mapping (owned here); `ServiceArchived` |
 | `incident` | Incident title/state/severity rank/affected services for suggestions (`IncidentQueryService.list` filtered by service and active state); `IncidentAccess.canView/canEdit` |
 | `comms` | External-customer templates (`TemplateService`, FR-COM-03), approval workflow (`ApprovalService`) and `ApprovalDecided`/`ApprovalCancelled` (FR-COM-05) |
@@ -319,7 +330,7 @@ No dependency on `integrations`; it implements the SPIs in §4.2.
 | NFR-07 | `AuditEvent` for every change; addresses masked. |
 | NFR-08 / FR-DEC-07 | Nothing reaches the public page without an explicit publish by a user with `canEdit`; suggestions hide incidents the viewer cannot see. |
 | NFR-10 | §8.3. |
-| NFR-11 | Public incidents and history kept indefinitely by default; follow org retention policy. |
+| NFR-11 | Public incidents and history kept indefinitely by default; follow org retention policy. Subscriber data (E8): `EXPIRED` rows deleted after 30 days; unsubscribed addresses kept only as hashed suppression entries. |
 
 ---
 
@@ -328,14 +339,14 @@ No dependency on `integrations`; it implements the SPIs in §4.2.
 | Phase | Scope |
 |-------|-------|
 | **MVP** | One page per org on Firebreak subdomain; components mapped to services; manual state + suggestion; public incidents and updates from the incident with comms templates; history; email subscribers (double opt-in, one-click unsubscribe, all/selected components); static publishing pipeline; timeline events; WCAG 2.1 AA |
-| **v1** | Custom domain + branding (paid); scheduled maintenance; RSS/Atom, webhook and SMS subscribers; external approval step via comms (paid) |
+| **v1** | Still one page per org (A5); custom domain + branding (paid); scheduled maintenance; RSS/Atom, webhook and SMS subscribers (SMS country allow-list, E9); external approval step via comms (paid) with SEV1 IC bypass (E3); edge sign-up with durable queue when the API is down (E6) |
 | **Later** | Nothing specific in requirements. AI-drafted updates (FR-COM-09) would plug into the draft editor via comms. |
 
 ---
 
 ## 12. Acceptance criteria
 
-1. An Admin on the Free plan can create one page on a Firebreak subdomain; a second create returns 409; custom domain and logo calls return 403 `PLAN_REQUIRED`.
+1. An Admin on the Free plan can create one page on a Firebreak subdomain; a second create returns 409 (also on Paid, A5); custom domain and logo calls return 403 `PLAN_REQUIRED`.
 2. A component linked to a service affected by an open rank-1 incident shows suggested `MAJOR_OUTAGE`; its actual state does not change until a user applies it.
 3. With two open incidents (rank 1 and rank 3) on the same component, the suggestion is `MAJOR_OUTAGE`; once both are Mitigated it is `OPERATIONAL`.
 4. A user without access to a restricted incident does not see that incident in any suggestion.
@@ -348,15 +359,20 @@ No dependency on `integrations`; it implements the SPIs in §4.2.
 11. Signing up an already-confirmed address returns the same 202 and sends nothing.
 12. A subscriber for components A only receives emails for incidents affecting A; an all-components subscriber receives all.
 13. Every notification email has `List-Unsubscribe` + `List-Unsubscribe-Post`; one POST unsubscribes; repeating it is harmless.
-14. With the API down, the subscribe form shows the "temporarily unavailable" message and the rest of the page works.
+14. MVP: with the API down, the subscribe form shows the "temporarily unavailable" message and the rest of the page works.
 15. [v1] With approval enabled on a Paid plan, publish returns 202; nothing is public until comms approves; a rejection returns the draft with the comment.
 16. [v1] A maintenance with auto-state sets its components to `UNDER_MAINTENANCE` at start and back to `OPERATIONAL` at end, unless changed manually meanwhile.
 17. [v1] `feed.atom`/`feed.rss` validate and list the latest updates; webhook subscribers receive signed JSON; SMS subscribers confirm by code.
 18. [v1] On downgrade to Free, the custom domain stops serving and branding is removed at the next publish; the subdomain keeps working.
 19. Automated axe checks report no WCAG 2.1 AA violations on every public route and on the authoring panel; every status is readable without colour.
 20. Every write produces an `AuditEvent`; subscriber addresses are masked in it.
-21. A hard bounce or complaint reported through `SubscriberDeliveryFeedback` moves the subscriber to `UNSUBSCRIBED` with that reason, and no further email is sent; repeating the same feedback changes nothing.
+21. A hard bounce or complaint reported through `SubscriberDeliveryFeedback` unsubscribes the address (row deleted, `SuppressionEntry` with that reason added), and no further email is sent; repeating the same feedback changes nothing.
 22. Three soft bounces in a row unsubscribe the address; a successful delivery in between resets the count.
+23. `PATCH` or `DELETE` on a published update returns 409; "Post a correction" creates a new draft, and publishing it adds a second update while the first stays unchanged on the CDN (E7).
+24. After an unsubscribe, the database holds no plain-text copy of the address, only its hashed suppression entry; an `EXPIRED` row is deleted 30 days after its token expired (E8).
+25. [v1] On a SEV1 incident with approval on, the IC publishing with a bypass reason gets 200 `PUBLISHED`, `PublicUpdatePublished.approvalBypassed = true`, and comms records the bypass; a non-IC or a SEV2 incident gets 403 and the update stays unpublished (E3).
+26. [v1] With the API down, a sign-up through the edge function returns 202 and is queued; after the API is back, the confirmation email is sent and the normal double opt-in applies (E6).
+27. [v1] An SMS sign-up for a number outside the country allow-list returns 400 `SMS_COUNTRY_NOT_SUPPORTED` (E9).
 
 ---
 
@@ -364,17 +380,17 @@ No dependency on `integrations`; it implements the SPIs in §4.2.
 
 | # | Item | Type |
 |---|------|------|
-| 1 | Can Paid orgs have more than one status page? §11.1 only fixes Free at one. MVP assumes one per org. | Open |
-| 2 | Should sign-up work when the API is down (e.g. an edge function writing to a durable queue)? Spec assumes not required by NFR-08a. | Open |
-| 3 | Correcting a published update: immutable + new update (assumed) vs editable with history? | Open |
-| 4 | Emergency bypass of external approval during a SEV1? Not in FR-COM-05. | Open |
+| 1 | Resolved (decision A5): one status page per org on every plan, in MVP and v1. | Resolved |
+| 2 | Resolved (decision E6): not in MVP; in v1 an edge function writes sign-ups to a durable queue, drained via `SignupQueue` (§4.3). | Resolved |
+| 3 | Resolved (decision E7): published updates are immutable; correct with a new update (§3.3). | Resolved |
+| 4 | Resolved (decision E3): SEV1 IC bypass with reason, run and audited by comms, approvers notified (§3.3). | Resolved |
 | 5 | Resolved: `integrations` reports bounces and complaints through `SubscriberDeliveryFeedback` (§4); hard bounce / complaint / 3 soft bounces → `UNSUBSCRIBED` (§3.4). | Resolved |
-| 6 | Retention of UNSUBSCRIBED/EXPIRED subscriber records (privacy vs suppression list). | Open |
-| 7 | SMS opt-in rules per country (v1) may need more than a code. | Open |
+| 6 | Resolved (decision E8): `EXPIRED` deleted after 30 days; `UNSUBSCRIBED` kept only as a hashed suppression entry (§3.4). | Resolved |
+| 7 | Resolved (decision E9): v1 starts with a country allow-list; extra per-country rules are set with the chosen SMS vendor in v1 (§3.4). | Resolved |
 | 8 | Resolved: `statuspage` owns the component ↔ service mapping (`Component.serviceIds`, §8 "linked services", common §3.1); `catalog` stores none. | Decision |
 | 9 | `incident.api` exposes severity **rank**, affected services, open incidents by service (`IncidentQueryService.list`), `IncidentAccess`; event names in §6 match the incident spec. | Assumption (incident) |
 | 10 | Resolved: `comms.api.ApprovalService` offers `isApprovalRequired`, `requestApproval(subject)`, `isApproved(subject, content)`; decisions arrive as `ApprovalDecided` / `ApprovalCancelled`. `PublicUpdate.approvalRef` holds the comms `ApprovalRequestId`. | Decision (comms) |
 | 11 | `admin.api` exposes plan entitlements and publishes `PlanChanged`, `RetentionPolicyChanged` (no organisation-deletion event). | Assumption (admin) |
 | 12 | `timeline` records `PublicUpdatePublished`, `PublicUpdateSubmittedForApproval` and `ComponentStateChanged` when `incidentId` is set. `actions` auto-completes external-update checklist items from `PublicUpdatePublished`. | Assumption (timeline, actions) |
-| 13 | `integrations`/app infra implement `StaticSiteStore`, `SiteHosting`, `StatusEmailSender` (and v1 `StatusSmsSender`/`StatusWebhookSender`), and deploy the `apps/status-page` build to the CDN on each release. | Assumption (integrations/app) |
+| 13 | `integrations`/app infra implement `StaticSiteStore`, `SiteHosting`, `StatusEmailSender` (and v1 `StatusSmsSender`/`StatusWebhookSender`), and deploy the `apps/status-page` build to the CDN on each release. In v1 they also provide the sign-up edge function, the durable queue and `SignupQueue` (E6). | Assumption (integrations/app) |
 | 14 | The incident page (`features/incident`) renders `IncidentStatusPagePanel` from `features/statuspage`; frontend cross-feature import rules are not yet defined. | Assumption (frontend) |

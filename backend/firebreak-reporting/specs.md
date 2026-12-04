@@ -63,10 +63,12 @@ All tables are read models, prefixed `rpt_`, keyed by `org_id` (tenant isolation
 | `restricted` | bool | `IncidentDeclared`, `IncidentVisibilityChanged` |
 | `detection_source` | `ALERT` / `MANUAL` | `IncidentDeclared` |
 | `declined` | bool | `IncidentStateChanged` to Declined |
+| `false_alarm` | bool | `falseAlarm` on the latest `IncidentStateChanged` to Resolved; cleared on re-open (decision C3) |
 | `detected_at`, `declared_at`, `acknowledged_at`, `mitigated_at`, `resolved_at`, `closed_at` | timestamp, nullable | `KeyTimestampsUpdated` (timeline); `closed_at` from `IncidentStateChanged` |
 | `reopen_count` | int | `IncidentStateChanged` Resolved → reopened |
 | `first_ic_assigned_at` | timestamp | first `RoleAssigned` with the IC role |
-| `first_internal_update_at` | timestamp | first `StatusUpdatePublished` (internal audience) |
+| `first_internal_update_at` | timestamp | first `StatusUpdatePublished` (internal audience). This is the "first stakeholder update" (decision E10). |
+| `first_public_update_at` | timestamp | first `PublicUpdatePublished` (statuspage); reported as its own metric, never as the first stakeholder update (E10) |
 | `cadence_applies` | bool | `UpdateCadenceChanged` (`intervalMinutes != null`) |
 | `overdue_update_count` | int | `UpdateOverdue` |
 | `pir_due_at`, `pir_published_at` | timestamp | `PirCreated`, `PirPublished` |
@@ -77,7 +79,8 @@ All tables are read models, prefixed `rpt_`, keyed by `org_id` (tenant isolation
 | Field | Notes |
 |-------|-------|
 | `org_id`, `incident_id`, `service_id` | from `IncidentDeclared`, `AffectedServicesChanged` |
-| `team_id` | owning team of the service, read from `catalog.api` when the service is added |
+| `team_id` | owning team of the service **at incident time**: read from `catalog.api` when the service is added and never updated afterwards (snapshot, decision H3) |
+| `team_from_current` | bool, default false; true only when a rebuild had to use the current owner (§3.5) |
 
 **`rpt_followup_fact`** — one row per follow-up action (`kind = FOLLOW_UP`; live actions ignored).
 
@@ -85,7 +88,7 @@ All tables are read models, prefixed `rpt_`, keyed by `org_id` (tenant isolation
 |-------|-------|
 | `org_id`, `action_id`, `incident_id` | `ActionCreated` (kind FOLLOW_UP) or `ActionConvertedToFollowUp` |
 | `owner_user_id` | nullable; `ActionCreated`, `ActionUpdated` |
-| `owner_team_ids` | uuid[]; owner's teams from `admin.api` when owner is set; empty = "Unassigned" |
+| `team_id` | uuid, nullable; the follow-up's own `teamId` from `ActionCreated` / `ActionConvertedToFollowUp` / `ActionUpdated` (set at creation, defaulting to the owner's main team; decision H2). Null = "Unassigned". |
 | `priority`, `due_at` | `ActionCreated`, `ActionUpdated` |
 | `status` | todo / in progress / done / abandoned (FR-ACT-01); `ActionStatusChanged` |
 | `created_at`, `done_at`, `abandoned_at` | timestamps |
@@ -96,6 +99,17 @@ All tables are read models, prefixed `rpt_`, keyed by `org_id` (tenant isolation
 **`rpt_participation`** (captured from MVP, shown Later) — `org_id, incident_id, user_id, joined_at, left_at`. From `ParticipantJoined`, `ParticipantLeft` (FR-PPL-06).
 
 **`rpt_contributing_factor`** (Later) — `org_id, incident_id, factor, published_at`. From `PirPublished`.
+
+**`rpt_org_settings`** — one row per org; reporting's own org config (common §3.1), edited by Admins (v1).
+
+| Field | Notes |
+|-------|-------|
+| `org_id` | |
+| `exclude_restricted` | bool, default `false`. When true, restricted incidents (and their follow-ups) are left out of every aggregate number (decision H5). |
+| `mttr_baseline_source` | `AUTO` (default) / `MANUAL` (decision H1) |
+| `mttr_baseline_manual` | duration, nullable; entered by an Admin, used when source is `MANUAL` |
+| `mttr_baseline_auto` | duration, nullable; median TTR of top-2-severity incidents declared in the org's first 30 days in Firebreak (from the org's `createdAt` in `admin.api`). Computed once when day 30 has passed; null if no such incident resolved. |
+| `updated_at`, `updated_by` | |
 
 ### 3.2 Invariants
 
@@ -108,13 +122,15 @@ All tables are read models, prefixed `rpt_`, keyed by `org_id` (tenant isolation
 | Rule | Decision |
 |------|----------|
 | Triage items never promoted (FR-DEC-02) | Not counted — they are not incidents. |
-| Declined / false alarm (§4) | Excluded from all metrics. |
-| Restricted incidents (FR-DEC-07) | Included in all aggregate numbers. Drill-down lists show them only to users with `IncidentAccess.canView`; others see "Restricted incident" with no id or title. *Design decision* — rationale: leadership numbers stay complete (G6) while content stays private (NFR-08). |
+| Declined (§4) | Excluded from all metrics. |
+| Resolved as false alarm (decision C3) | Excluded from MTTA / MTTM / MTTR and from the incident count; counted separately as "False alarms" (own count series and KPI). Other §10 process metrics still include them. If re-opened, the flag is cleared until the next resolution. |
+| Restricted incidents (FR-DEC-07) | Included in all aggregate numbers by default; an Admin can set `exclude_restricted` to leave them (and their follow-ups) out of every aggregate (decision H5), because small counts can reveal that a security incident happened. Drill-down lists show them only to users with `IncidentAccess.canView`; others see "Restricted incident" with no id or title. Rationale: leadership numbers stay complete (G6) while content stays private (NFR-08). |
 | Re-opened incidents (§4) | Counted once. TTR uses the **latest** resolution; while re-opened the incident is excluded from TTR until resolved again. *Design decision* — rationale: the incident was not over for customers until the final resolution. |
 | Severity | Current (latest) severity. Configured severities (FR-DEC-03) are shown by name and rank from `incident.api` at query time. |
 | "SEV1/2" in §10 | The org's two highest-ranked severities. *Design decision* — rationale: severities are configurable, so fixed names cannot be assumed. |
 | Service / team breakdown | An incident with several affected services counts once per service and once per distinct owning team; breakdown totals can exceed the overall total (UI says so). |
-| Team attribution | Owning team at the time the service was added to the incident. *Design decision* — rationale: a later reorg does not rewrite history. |
+| Team attribution (incidents) | Owning team of each service at incident time, snapshotted when the service was added to the incident (decision H3). A later reorg does not rewrite history. |
+| Team attribution (follow-ups) | The follow-up's own `teamId` (decision H2), not the owner's current teams and not the incident's service teams. Each follow-up counts for exactly one team (or "Unassigned"). |
 | Time bucket | By `declared_at`, in the timezone given by the request (default UTC). |
 
 ### 3.4 Metric definitions
@@ -123,23 +139,45 @@ All tables are read models, prefixed `rpt_`, keyed by `org_id` (tenant isolation
 
 | Metric | Formula | Incidents included | Filters | Granularity |
 |--------|---------|--------------------|---------|-------------|
-| Incident count (FR-RPT-01) | count of incidents | declared, not declined | severity, service, team; group by severity/service/team | day / week / month |
-| TTA → MTTA (FR-RPT-02) | `acknowledged_at − start` | has `acknowledged_at` | severity, service, team | day / week / month |
-| TTM → MTTM | `mitigated_at − start`; if never mitigated but resolved, use `resolved_at` | has `mitigated_at` or `resolved_at` | same | same |
-| TTR → MTTR | `resolved_at (latest) − start` | currently resolved or closed | same | same |
+| Incident count (FR-RPT-01) | count of incidents | declared, not declined, not false alarm | severity, service, team; group by severity/service/team | day / week / month |
+| False alarms (C3) | count of incidents with `false_alarm = true` | declared, resolved as false alarm | same | same |
+| TTA → MTTA (FR-RPT-02) | `acknowledged_at − start`. `acknowledged_at` is timeline's first human acknowledgement: a manual declaration counts; for an alert, the earlier of first page ack or promotion (decision C7) | has `acknowledged_at`; not false alarm | severity, service, team | day / week / month |
+| TTM → MTTM | `mitigated_at − start`; if never mitigated but resolved, use `resolved_at` | has `mitigated_at` or `resolved_at`; not false alarm | same | same |
+| TTR → MTTR | `resolved_at (latest) − start` | currently resolved or closed; not false alarm | same | same |
+| MTTR vs. baseline (§10 "20% reduction", H1) | `(median TTR in period − baseline) / baseline`, as a % change; target −20% | top-2 severities, resolved/closed, not false alarm | period only | month |
 | Alert → declared (§10) | `declared_at − detected_at`, median | `detection_source = ALERT` | same | same |
 | Declared → IC assigned (§10) | `first_ic_assigned_at − declared_at`, median | has IC assignment | same | same |
-| First update ≤ 15 min (§10) | % with `first_internal_update_at − declared_at ≤ 15 min` | top-2 severities by default; incidents declared < 15 min ago excluded; no update after 15 min = miss | same | same |
+| First update ≤ 15 min (§10) | % with `first_internal_update_at − declared_at ≤ 15 min`. Internal updates only; a public update never counts (decision E10) | top-2 severities by default; incidents declared < 15 min ago excluded; no update after 15 min = miss | same | same |
+| Declared → first public update (E10) | `first_public_update_at − declared_at`, median; shown on its own, no §10 target | has `first_public_update_at` | same | same |
 | Cadence adherence (§10) | % with `overdue_update_count = 0` | resolved/closed and `cadence_applies` | same | same |
 | PIR within SLA (§10) | % with `pir_published_at ≤ pir_due_at` | has `pir_due_at` and (published or due date passed); top-2 severities by default | same | same |
-| Follow-up completion rate (FR-RPT-03) | `done / (all − abandoned)` | follow-ups created in bucket (bucket by `created_at`) | severity, service, team (owner's team) | week / month |
+| Follow-up completion rate (FR-RPT-03) | `done / (all − abandoned)` | follow-ups created in bucket (bucket by `created_at`) | severity, service, team (follow-up's own `teamId`, H2) | week / month |
 | Follow-ups by due date (§10, FR-RPT-03) | % with `done_at ≤ due_at` | has `due_at`, due date in bucket and passed, not abandoned (bucket by `due_at`) | same | week / month |
+| Abandoned follow-ups (H6) | count of follow-ups abandoned; left out of both rates above and shown next to them | follow-ups created in bucket | same | week / month |
 | Follow-up ageing (FR-RPT-03) | open follow-ups (todo / in progress) by age band 0–7, 8–30, 31–90, > 90 days since `created_at`; plus overdue count and oldest age | open now (snapshot, no time series) | same | none |
 | Recurring factors (FR-RPT-04, Later) | incidents per contributing factor; trend per factor | PIR published | severity, service, team | month |
 | Pages per person/team (FR-RPT-05, Later) | count of dispatched pages (`PageDispatched`) by target | all pages | team, person | week / month |
 | Responder hours (FR-RPT-05, Later) | sum of `(left_at or resolved_at or now) − joined_at` per person/team | all participation | team, person | week / month |
 
-MTTR vs. baseline (§10 "20% reduction") is shown only as the MTTR trend; a stored baseline is an open question (§13).
+**MTTR baseline (decision H1):** the org's first 30 days in Firebreak (`mttr_baseline_auto`), or a baseline an Admin enters by hand (`mttr_baseline_manual`), which then wins. With no baseline yet, the KPI shows "No baseline yet" and the plain MTTR trend.
+
+### 3.5 Rebuild job (v1, decision H4)
+
+An Admin-triggered (or operator-triggered) job rebuilds one org's `rpt_` tables from scratch, for repair after a bug or lost events. It reads each owner's bulk-read API page by page (cursor, ~500 rows), writes into shadow tables, then swaps them in one transaction so dashboards never show a half-built state. Live listeners keep running; events newer than the rebuild start are re-applied after the swap (the `last_event_at` guard keeps this idempotent).
+
+Bulk-read APIs reporting needs (each in the owner's `api`, signature `page(OrgId org, Optional<String> cursor, int size)`, to be added by the owner specs):
+
+| Owner | API | Gives |
+|-------|-----|-------|
+| `incident` | `IncidentBulkQuery.page` | incident id, current severity, state, `restricted`, detection source, declined, `falseAlarm`, reopen count, `closedAt`, affected services with the owning-team snapshot if incident keeps one |
+| `timeline` | `KeyTimestampQueries.page` | key timestamps per incident |
+| `people` | `PeopleBulkQuery.page` | first IC assignment, pages (target, sent, acked), participation |
+| `comms` | `CommsBulkQuery.page` | first internal update, `cadenceApplies`, overdue count |
+| `statuspage` | `PublicUpdateBulkQuery.page` | first public update per incident |
+| `actions` | `ActionQuery.allFollowUpsForRebuild` | follow-ups with `teamId`, owner, priority, due, status, created/done/abandoned times |
+| `pir` | `PirQuery.page` | `dueAt`, `publishedAt`, factor tags |
+
+Team snapshots (H3): the rebuild keeps existing `rpt_incident_service.team_id` values; only rows that are missing are filled, from incident's snapshot or, if none, from the current `catalog.api` owner (flagged `team_from_current = true`).
 
 ---
 
@@ -152,7 +190,11 @@ public record ReportFilter(OrgId org, Instant from, Instant to, Granularity gran
                            Set<UUID> severityIds, Set<ServiceId> serviceIds, Set<TeamId> teamIds) {}
 public enum Granularity { DAY, WEEK, MONTH }
 public enum CountGroupBy { SEVERITY, SERVICE, TEAM }
-public enum DurationMetric { TTA, TTM, TTR, ALERT_TO_DECLARED, DECLARED_TO_IC }
+public enum DurationMetric { TTA, TTM, TTR, ALERT_TO_DECLARED, DECLARED_TO_IC, DECLARED_TO_FIRST_PUBLIC_UPDATE }
+public record ReportingSettings(boolean excludeRestricted, BaselineSource baselineSource,
+                                Duration manualBaseline, Duration autoBaseline) {}  // H1, H5
+public enum BaselineSource { AUTO, MANUAL }
+public record MttrBaseline(Duration baseline, BaselineSource source, Duration currentMedian, double percentChange) {}
 
 public record CountSeries(CountGroupBy groupBy, List<CountPoint> points) {}       // bucketStart, key, count
 public record DurationSeries(DurationMetric metric, List<DurationPoint> points) {} // bucketStart, mean, median, n, excludedOpen, excludedInvalid
@@ -167,7 +209,20 @@ public interface ReportingQueries {
     List<RateSeries> followUpCompletion(ReportFilter f, boolean byTeam);
     FollowUpAgeing followUpAgeing(ReportFilter f);
     List<IncidentRef> drillDown(ReportFilter f, Instant bucketStart, String key, UserId viewer);
+    CountSeries falseAlarms(ReportFilter f);                    // C3
+    CountSeries abandonedFollowUps(ReportFilter f);            // H6
+    Optional<MttrBaseline> mttrVsBaseline(ReportFilter f);     // H1
     // Later: contributingFactors(ReportFilter), responderLoad(ReportFilter, boolean perPerson)
+}
+
+public interface ReportingSettingsService {                     // v1; Admin only for writes
+    ReportingSettings get(OrgId org);
+    ReportingSettings update(OrgId org, ReportingSettings settings);
+}
+
+public interface ReportingRebuild {                             // v1, §3.5
+    RebuildRunId start(OrgId org);
+    RebuildStatus status(RebuildRunId run);
 }
 ```
 
@@ -177,7 +232,7 @@ Every `ReportingQueries` method first checks the plan (`admin.api`, §11.1) and 
 
 ## 5. Events published
 
-None. Reporting is a sink; it changes no product state. (It publishes no `AuditEvent` because read-model rows are not user changes.)
+None. Reporting is a sink; it changes no product state. Read-model rows publish no `AuditEvent` because they are not user changes. The only exceptions are Admin actions: a change to `rpt_org_settings` (H1, H5) and starting a rebuild (H4) each publish an `AuditEvent` (common, NFR-07).
 
 ---
 
@@ -188,7 +243,7 @@ Event names and fields below match the owning modules' specs (common §3.8).
 | Event | Owner | Fields reporting needs | Used for |
 |-------|-------|------------------------|----------|
 | `IncidentDeclared` | incident | incidentId, severityId, visibility, affectedServiceIds, source (`ALERT_TRIAGE` → alert, else manual), declaredAt | incident fact, services |
-| `IncidentStateChanged` | incident | from, to, reopened, occurredAt | state, declined, closed, reopen count |
+| `IncidentStateChanged` | incident | from, to, reopened, `falseAlarm` (on Resolved), occurredAt | state, declined, false alarm (C3), closed, reopen count |
 | `IncidentSeverityChanged` | incident | toSeverityId | current severity |
 | `AffectedServicesChanged` | incident | added / removed serviceIds | service + team rows |
 | `IncidentVisibilityChanged` | incident | from, to | masking |
@@ -199,12 +254,13 @@ Event names and fields below match the owning modules' specs (common §3.8).
 | `PageDispatched` | people | pageId, occurredAt | responder load (Later) |
 | `PageAcknowledged` | people | pageId, acknowledgedBy, ackAt | responder load (Later) |
 | `ParticipantJoined`, `ParticipantLeft` | people | userId, occurredAt | responder hours (Later) |
-| `StatusUpdatePublished` | comms | audience, publishedAt, firstStakeholderUpdate | first update |
+| `StatusUpdatePublished` | comms | audience, publishedAt, firstStakeholderUpdate | first update (internal only, E10) |
+| `PublicUpdatePublished` | statuspage | incidentId, publishedAt | first public update (E10) |
 | `UpdateCadenceChanged` | comms | intervalMinutes?, status | `cadence_applies` |
 | `UpdateOverdue` | comms | incidentId, dueAt | cadence adherence (FR-COM-02) |
 | `ActionCreated` | actions | actionId, kind (live/follow-up), ownerId, teamId, priority, dueDate, occurredAt | follow-up fact |
 | `ActionConvertedToFollowUp` | actions | actionId, ownerId, teamId, priority, dueDate | follow-up fact (live → follow-up) |
-| `ActionUpdated` | actions | changed ownerId / dueDate / priority | follow-up fact |
+| `ActionUpdated` | actions | changed ownerId / teamId / dueDate / priority | follow-up fact (team per H2) |
 | `ActionStatusChanged` | actions | to, completedAt, occurredAt | completion, ageing |
 | `PirCreated` | pir | incidentId, dueAt (FR-DOC-07) | PIR within SLA |
 | `PirPublished` | pir | publishedAt, factorTags, withinDue | PIR SLA, recurring factors |
@@ -215,7 +271,7 @@ All listeners use `@ApplicationModuleListener` (async, after commit, common §3.
 
 ## 7. REST API
 
-Base `/api/v1/reports`. Query params on every endpoint: `from`, `to`, `granularity`, `tz`, `severityId[]`, `serviceId[]`, `teamId[]`. All are `GET`. Paid plan required; Free plan returns 403 `ApiError{code:"PLAN_REQUIRED"}`.
+Base `/api/v1/reports`. Query params on every query endpoint: `from`, `to`, `granularity`, `tz`, `severityId[]`, `serviceId[]`, `teamId[]`. All are `GET` except the Admin settings and rebuild calls. Paid plan required; Free plan returns 403 `ApiError{code:"PLAN_REQUIRED"}`.
 
 | Method | Path | Returns | Role |
 |--------|------|---------|------|
@@ -225,6 +281,11 @@ Base `/api/v1/reports`. Query params on every endpoint: `from`, `to`, `granulari
 | GET | `/follow-ups/completion?byTeam=true` | `RateSeries[]` | Viewer+ |
 | GET | `/follow-ups/ageing` | `FollowUpAgeing` | Viewer+ |
 | GET | `/incidents?bucket=…&key=…` | `IncidentRef[]` with titles for visible ones (drill-down) | Viewer+ (restricted masked) |
+| GET | `/incidents/false-alarms` | `CountSeries` (C3) | Viewer+ |
+| GET | `/follow-ups/abandoned` | `CountSeries` (H6) | Viewer+ |
+| GET | `/mttr-baseline` | `MttrBaseline` or `204` when none (H1) | Viewer+ |
+| GET / PUT | `/settings` | `ReportingSettings` (`excludeRestricted`, baseline source and manual value; H1, H5) | GET Viewer+, PUT Admin |
+| POST | `/rebuild` · GET `/rebuild/{runId}` | start / check a rebuild (H4, §3.5); `409` if one is already running | Admin |
 | GET | `/contributing-factors` (Later) | factor counts and trend | Viewer+ |
 | GET | `/responder-load?by=team` (Later) | pages and hours per team | Viewer+ |
 | GET | `/responder-load?by=person` (Later) | pages and hours per person | Admin, Responder |
@@ -240,10 +301,11 @@ Base `/api/v1/reports`. Query params on every endpoint: `from`, `to`, `granulari
 | Page / tab | Content |
 |------------|---------|
 | Shared filter bar | Date range, granularity, severity, service, team. Kept in the URL so views can be shared. |
-| Overview | KPI tiles for the §10 metrics (median alert→declared, median declared→IC, first update ≤ 15 min %, cadence adherence %, PIR within SLA %, follow-ups by due date %) with the §10 target shown next to each, plus MTTR (top-2 severities) trend. |
-| Incidents | Stacked bar of counts over time by severity; tables of counts by service and by team. Click → drill-down list linking to incident pages. |
-| Response times | Line chart of MTTA / MTTM / MTTR (mean and median toggle) with `n` per point; note on excluded open incidents. |
-| Follow-ups | Completion rate and on-time rate over time; ageing bar by band; per-team table (completion %, overdue, oldest). |
+| Overview | KPI tiles for the §10 metrics (median alert→declared, median declared→IC, first internal update ≤ 15 min %, cadence adherence %, PIR within SLA %, follow-ups by due date %) with the §10 target shown next to each; MTTR (top-2 severities) trend with "vs. baseline" % and the baseline's source (first 30 days / entered by admin) (H1); a separate tile "Median declared → first public update" (E10). A note says "Restricted incidents excluded" when the org setting is on (H5). |
+| Incidents | Stacked bar of counts over time by severity; tables of counts by service and by team (owning team at incident time, H3); separate "False alarms" count (C3). Click → drill-down list linking to incident pages. |
+| Response times | Line chart of MTTA / MTTM / MTTR (mean and median toggle) with `n` per point; note on excluded open incidents and false alarms. |
+| Follow-ups | Completion rate and on-time rate over time; abandoned count shown next to them, not in the rates (H6); ageing bar by band; per-team table by the follow-up's own team (completion %, abandoned, overdue, oldest; H2). |
+| Settings (Admin, v1) | `ReportingSettings`: "Exclude restricted incidents from reports" toggle; MTTR baseline (automatic first 30 days, or enter by hand); "Rebuild reporting data" button with progress. |
 | Contributing factors (Later) | Top factors table and trend. |
 | Responder load (Later) | Pages and hours per team; per person for Admin/Responder. |
 | Free plan | Upgrade prompt instead of charts (`PLAN_REQUIRED`). |
@@ -257,16 +319,17 @@ Every chart has a data-table alternative (NFR-10). Layout works on phone width (
 | Module | Why |
 |--------|-----|
 | common | ids, `DomainEvent`, `RequestContext`, errors, `Clock` |
-| admin | plan check (Paid), org role of caller, user → teams for follow-up owners, team names |
+| admin | plan check (Paid), org role of caller, team names, org `createdAt` (baseline window, H1) |
 | catalog | service → owning team at event time, service names for filters |
-| incident | events; severity definitions and rank; `IncidentAccess.canView`; incident titles for drill-down |
-| people | events; IC role key |
-| comms | events |
-| actions | events |
-| timeline | `KeyTimestampsUpdated` |
-| pir | events |
+| incident | events; severity definitions and rank; `IncidentAccess.canView`; incident titles for drill-down; `IncidentBulkQuery` (rebuild) |
+| people | events; IC role key; `PeopleBulkQuery` (rebuild) |
+| comms | events; `CommsBulkQuery` (rebuild) |
+| statuspage | `PublicUpdatePublished` (first public update, E10); `PublicUpdateBulkQuery` (rebuild) |
+| actions | events; `ActionQuery.allFollowUpsForRebuild` (rebuild) |
+| timeline | `KeyTimestampsUpdated`; `KeyTimestampQueries.page` (rebuild) |
+| pir | events; `PirQuery.page` (rebuild) |
 
-Not used: `context`, `statuspage` (no metric needs them), `integrations`, `app` (not allowed, common §3.2).
+Not used: `context` (no metric needs it), `integrations`, `app` (not allowed, common §3.2).
 
 ---
 
@@ -287,8 +350,8 @@ Not used: `context`, `statuspage` (no metric needs them), `integrations`, `app` 
 
 | Phase | Scope |
 |-------|-------|
-| **MVP (capture only)** | Listeners and all `rpt_` tables from §3.1 (incident, service, follow-up, page, participation) filled from day one. No REST endpoints, no UI. Upstream MVP modules must publish every event in §6 that maps to an MVP feature (declare, state, severity, key timestamps, roles, pages, participants, updates, overdue flags, actions). *Design decision* — rationale: v1 dashboards then show history from first use, without depending on a backfill from every module. |
-| **v1** | REST + UI for FR-RPT-01, 02, 03, FR-ACT-06 per team, §10 success metrics; Paid-plan gating; PIR SLA metric once FR-DOC-07 ships. |
+| **MVP (capture only)** | Listeners and all `rpt_` tables from §3.1 (incident, service, follow-up, page, participation) filled from day one. No REST endpoints, no UI. Upstream MVP modules must publish every event in §6 that maps to an MVP feature (declare, state incl. the false-alarm flag, severity, key timestamps, roles, pages, participants, internal and public updates, overdue flags, actions with `teamId`). *Design decision* — rationale: v1 dashboards then show history from first use, without depending on a backfill from every module. |
+| **v1** | REST + UI for FR-RPT-01, 02, 03, FR-ACT-06 per team, §10 success metrics; false-alarm count (C3); first public update metric (E10); MTTR baseline (H1); exclude-restricted setting (H5); abandoned follow-ups shown separately (H6); rebuild job using owners' bulk-read APIs (H4); Paid-plan gating; PIR SLA metric once FR-DOC-07 ships. |
 | **Later** | FR-RPT-04 contributing factors (needs FR-DOC-06 tagging), FR-RPT-05 responder load (data already captured). |
 
 ---
@@ -311,6 +374,15 @@ Not used: `context`, `statuspage` (no metric needs them), `integrations`, `app` 
 14. Replaying the same event twice leaves read models unchanged (idempotency).
 15. An incident past the org's retention period (after `RetentionPolicyChanged` or the scheduled purge) disappears from every report.
 16. A Viewer calling `/responder-load?by=person` gets 403 (Later).
+17. (C3) An incident resolved with `falseAlarm = true` is in no MTTA/MTTM/MTTR value and not in the incident count, and adds 1 to "False alarms"; after re-open and a normal resolve it counts as a normal incident again.
+18. (C7) A manually declared incident with no page has TTA = `declared_at − start` (0 when `detected_at = declared_at`).
+19. (E10) An incident with a public update at +5 min and the first internal update at +20 min counts as a miss for "first update ≤ 15 min"; "declared → first public update" is 5 min.
+20. (H1) An org created on 1 March with top-2-severity TTRs of 60, 90 and 120 min in its first 30 days gets an automatic baseline of 90 min; an Admin entering 100 min switches the source to `MANUAL` and the KPI uses 100 min; the change is audited.
+21. (H2) A follow-up created with `teamId = B` whose owner belongs to teams A and C counts only for team B; with no `teamId` it counts under "Unassigned".
+22. (H3) Moving a service from team A to team B after an incident leaves that incident under team A.
+23. (H4, v1) Truncating the `rpt_` tables and running the rebuild gives the same report numbers as before; dashboards show the old data until the swap; a second rebuild while one runs returns 409.
+24. (H5) With `exclude_restricted = true`, a restricted incident and its follow-ups leave every count, duration and rate; turning it off brings them back.
+25. (H6) 10 follow-ups due in a month, 2 abandoned, 6 done on time → on-time rate 75% (6/8) and "Abandoned: 2" shown separately.
 
 ---
 
@@ -321,11 +393,14 @@ Not used: `context`, `statuspage` (no metric needs them), `integrations`, `app` 
 - **Assumption:** `comms` publishes `UpdateOverdue` each time an update becomes overdue (FR-COM-02) and `UpdateCadenceChanged` whenever the cadence (interval) changes.
 - **Assumption:** `admin.api.Entitlements.has(org, REPORTING_DASHBOARDS)` gates reporting (§11.1).
 - Resolved: key timestamps and TTA/TTM/TTR are read from `timeline` (`KeyTimestampsUpdated`), which owns the consolidated view (common §3.1).
-- **Open:** what "acknowledged" means for a manually declared incident (declaration itself, or first page acknowledgement). Owned by `timeline`; reporting uses whatever `acknowledgedAt` it sends.
-- **Open:** do public status-page updates count as the "first stakeholder update" (§10)? This spec counts internal `StatusUpdatePublished` only.
-- **Open:** MTTR baseline for the §10 "20% reduction" target (e.g. first 30 days after adoption) — not defined in requirements.
-- **Open:** should a declared incident later judged a false alarm be excludable? §4 allows Declined only from Detected.
-- **Open:** follow-up team attribution: owner's teams (chosen) vs. owning team of the incident's services. Owners in several teams count for each.
+- Resolved (decision C7): "acknowledged" = timeline's first human acknowledgement; a manual declaration counts; for an alert, the earlier of first page ack or promotion. Reporting uses timeline's `acknowledgedAt`.
+- Resolved (decision E10): only internal updates count as the "first stakeholder update"; the first public update is its own metric (§3.4).
+- Resolved (decision H1): MTTR baseline = the org's first 30 days in Firebreak, or a value an Admin enters (§3.1 `rpt_org_settings`, §3.4).
+- Resolved (decision C3): false-alarm resolutions are left out of MTTx and the incident count and counted separately (§3.3).
+- Resolved (decision H2): follow-ups are credited to their own `teamId` (§3.3).
+- Resolved (decision H3): incidents are reported by the service's owning team at incident time (snapshot, §3.1).
 - Resolved: `admin` stores an org timezone (`OrgSettingsQuery.settings()`); buckets default to it when the request gives no `tz` (UTC fallback).
-- **Open:** a rebuild/backfill job (replay from owners' `api`) to repair read models; needs bulk read APIs in each owning module.
-- **Open:** whether orgs may hide restricted incidents from aggregates entirely (small counts can reveal that a security incident happened).
+- Resolved (decision H4): v1 rebuild job using owners' bulk-read APIs (§3.5).
+- Resolved (decision H5): restricted incidents are counted by default; an Admin can exclude them (`exclude_restricted`).
+- Resolved (decision H6): abandoned follow-ups are left out of the completion and on-time rates and shown separately (§3.4).
+- **Assumption:** `incident` adds `falseAlarm` to `IncidentStateChanged` (C3); `actions` carries `teamId` on `ActionCreated` / `ActionConvertedToFollowUp` / `ActionUpdated` (H2); each owner in §3.5 adds the listed bulk-read API (H4).

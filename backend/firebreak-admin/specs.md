@@ -185,17 +185,31 @@ public interface Directory {
     Optional<TeamSummary> findTeamByName(OrgId org, String name);   // non-archived; catalog YAML import resolves owningTeam by name
     List<TeamSummary> teamsOf(OrgId org, UserId user);
     List<UserSummary> membersOf(OrgId org, TeamId team);
+    List<UserSummary> escalationContacts(OrgId org, TeamId team);
+        // who to page with no on-call tool (decision D1): escalation contacts,
+        // else team leads, else all members; ACTIVE users only
 }
 
 public interface PagedParticipation {                               // called by people
     GrantResult grantPagedParticipation(OrgId org, UserId user, IncidentId incident, Instant pagedAt);
         // idempotent; returns NOT_NEEDED if user already has a paid seat
     void endPagedParticipation(OrgId org, UserId user, IncidentId incident);
+    UserId provisionPagedUser(OrgId org, String email, String displayName, IncidentId incident);
+        // decision A7: returns the existing user for that email, or creates a provisional
+        // VIEWER (source PAGED_PROVISIONAL) and sends a one-time sign-in link for the incident.
+        // Idempotent per (org, email). The caller then calls grantPagedParticipation.
 }
 
 public interface OrgSettingsQuery {
-    OrgSettings settings(OrgId org);                                 // name, timezone, working days
+    OrgSettings settings(OrgId org);                                 // name, timezone, working days (fixed MON–FRI, decision G4)
     RetentionPolicy retention(OrgId org);
+}
+
+public interface SubscriptionSync {                                 // called by integrations on billing-provider webhooks
+    void applySubscription(OrgId org, Plan plan, Integer purchasedSeats,
+                           String subscriptionRef, Instant effectiveAt);
+        // decision A1: the only write path for plan and purchasedSeats; idempotent;
+        // publishes PlanChanged when the plan or seat count changes
 }
 
 public interface ApiKeyAuthenticator {                              // called by app to build RequestContext
@@ -203,7 +217,7 @@ public interface ApiKeyAuthenticator {                              // called by
 }
 ```
 
-Records: `UserSummary(id, name, email, orgRole, status, teamIds)`, `TeamSummary(id, name, memberIds, onCallScheduleRef, archived)`, `OnCallScheduleRef(provider, externalScheduleId)`, `OrgSettings`, `RetentionPolicy`, `GrantResult` (GRANTED / ALREADY_GRANTED / NOT_NEEDED). Enums: `OrgRole`, `Plan`, `Feature`, `Capability`, `ContactMethodType`, `ExternalIdType`.
+Records: `UserSummary(id, name, email, orgRole, status, source, teamIds, primaryTeamId)`, `TeamSummary(id, name, memberIds, leadIds, escalationContactIds, onCallScheduleRef, archived)`, `OnCallScheduleRef(provider, externalScheduleId)`, `OrgSettings`, `RetentionPolicy`, `GrantResult` (GRANTED / ALREADY_GRANTED / NOT_NEEDED). Enums: `OrgRole`, `Plan`, `Feature`, `Capability`, `ContactMethodType`, `ExternalIdType`.
 
 **API-key actor.** Requests made with an API key run as `IntegrationActor("api-key:" + apiKeyId)`; `AccessPolicy` resolves its role from the key.
 
@@ -211,7 +225,9 @@ Records: `UserSummary(id, name, email, orgRole, status, teamIds)`, `TeamSummary(
 
 | SPI | Implemented by | Purpose |
 |-----|----------------|---------|
-| `AdminNotifier` — `notifyAdmins(OrgId, AdminNotice)` | `integrations` | Email the seatless-participation digest, seat warnings, SCIM role fallbacks (common §3.4). |
+| `AdminNotifier` — `notifyAdmins(OrgId, AdminNotice)` | `integrations` | Email the seatless-participation digest, seat warnings, SCIM role fallbacks, break-glass login use (decision B2) (common §3.4). |
+| `AuthEmailSender` — `sendInvite(...)`, `sendPasswordReset(...)`, `sendLoginLink(OrgId, UserId, String email, URI link, IncidentId?)` | `integrations` | Emails for local login (decision B1) and one-time sign-in links for provisional users (decision A7). MVP. |
+| `BillingProvider` — `URI checkoutUrl(OrgId, Plan, int seats)`, `requestSeatQuantity(OrgId, int seats)`, `requestPlanChange(OrgId, Plan)`, `URI portalUrl(OrgId)` | `integrations` (e.g. Stripe Billing) | The billing provider is the source of truth for subscription and seat count (decision A1). Results come back through `SubscriptionSync`. MVP. |
 | `AuditVisibilityFilter` — `boolean visible(OrgId, UserId viewer, AuditEntryRef)` | `incident` (allowed: incident depends on admin) | Hide audit entries about restricted incidents from admins who are not members (NFR-08). Default when absent: show all to Admins. |
 
 ---
@@ -228,17 +244,18 @@ All implement `DomainEvent` (`orgId`, `occurredAt`). Every change also publishes
 | `UserCreated` | orgId, userId, name, email, orgRole, source | people, comms, pir (name cache), reporting | — |
 | `UserUpdated` | orgId, userId, name?, contactMethodsChanged | people, comms, pir (name cache) | — |
 | `UserDeactivated` / `UserReactivated` | orgId, userId | people, comms (stop notifications), actions, pir, integrations | ✓ (ends sessions) |
+| `UserAnonymised` | orgId, userId, displayName ("Former user #N") | people, comms, pir (name cache), reporting, integrations — drop cached names and contact details (decision B4) | — |
 | `OrgRoleChanged` | orgId, userId, oldRole, newRole, actor | people, reporting | ✓ (refresh permissions) |
 | `TeamCreated` / `TeamUpdated` | orgId, teamId, name, onCallScheduleRef | catalog, people | — |
 | `TeamArchived` | orgId, teamId | catalog (flag services owned by it) | — |
 | `TeamMembershipChanged` | orgId, teamId, addedUserIds, removedUserIds | people, comms | — |
 | `SeatThresholdReached` | orgId, used, limit, kind (FREE_LIMIT / PURCHASED) | admin UI | ✓ (admins) |
-| `SeatlessParticipationRecorded` | orgId, userId, incidentId, grantedAt | admin UI, reporting | ✓ (admins) |
+| `SeatlessParticipationRecorded` | orgId, userId, incidentId, grantedAt, adminNotified | admin UI, reporting | ✓ (admins, only when `adminNotified`, S6) |
 | `ApiKeyCreated` / `ApiKeyRevoked` | orgId, apiKeyId, name, role | — | — |
 | `SsoSettingsChanged` | orgId, protocol, enforced | — | — |
 | `RetentionPolicyChanged` | orgId, incidentDataRetention, auditRetentionDays | every module holding incident data (incident, context, timeline, pir, statuspage, reporting, …) | — |
 
-**Design decision:** `SeatlessParticipationRecorded` carries an `incidentId` but does **not** implement `IncidentEvent`. It is billing information, not incident history, so it should not appear on the incident timeline. (Recorded as an exception to common §3.3 in §13.)
+**Design decision:** `SeatlessParticipationRecorded` carries an `incidentId` but does **not** implement `IncidentEvent`. It is billing information, not incident history, so it should not appear on the incident timeline. This is an agreed exception to common §3.3 (decision K3).
 
 ---
 
@@ -260,21 +277,24 @@ Base `/api/v1`, JSON, errors as `ApiError` (common §3.6). "Member" = any active
 |--------|------|------|-------|
 | POST | `/orgs` | public | Sign-up: creates org on FREE and the caller as Admin. |
 | GET | `/org` | Member | Name, settings, plan. |
-| PATCH | `/org` | Admin | Name, timezone, working days. |
+| PATCH | `/org` | Admin | Name, timezone. Working days are fixed Mon–Fri (decision G4) and not editable. |
 | GET | `/org/entitlements` | Member | Plan + feature flags, so the UI can show paid badges. |
-| PUT | `/org/plan` | Admin | `{plan, purchasedSeats}`. Payment flow is an open question. |
+| POST | `/org/billing/checkout` | Admin | `{plan: PAID, seats}` → billing-provider checkout URL (decision A1). The plan changes only when the provider confirms through `SubscriptionSync`. |
+| GET | `/org/billing/portal` | Admin | Billing-provider portal URL (invoices, payment method). |
+| PUT | `/org/plan` | Admin | `{plan: FREE}` downgrade. 409 `DOWNGRADE_SEAT_LIMIT` when Admin + Responder seats > 5 (S11). Forwarded to the provider with `BillingProvider.requestPlanChange`. |
 | GET / PUT | `/org/retention` | Admin | Retention policy. Audit > 365 days needs Paid. |
 | GET | `/me` | Member | Own profile, role, capabilities. |
 | PATCH | `/me` | Member | Own name and contact methods. |
 | GET | `/users?query=&role=&teamId=&status=&cursor=` | Member | Cursor-paged; default page 50 (NFR-05). |
 | POST | `/users` | Admin | Invite `{name, email, orgRole}`. Seat rules S2–S4. |
 | GET | `/users/{userId}` | Member | |
-| PATCH | `/users/{userId}` | Admin | Name, contact methods, external ids. |
+| PATCH | `/users/{userId}` | Admin | Name, contact methods (incl. phone numbers, decision I3), external ids, `primaryTeamId` (decision H2). |
 | PUT | `/users/{userId}/role` | Admin | `{orgRole, acknowledgeSeatWarning?}`. 409 `SEAT_LIMIT_FREE`, `SEAT_WARNING_PURCHASED`, `LAST_ADMIN`. |
 | POST | `/users/{userId}/deactivate` · `/reactivate` | Admin | Releases / re-takes a seat. |
+| POST | `/users/{userId}/anonymise` | Admin | Right to erasure (decision B4). User must be DEACTIVATED, else 409 `USER_NOT_DEACTIVATED`. Cannot be undone. |
 | GET | `/teams` · `/teams/{teamId}` | Member | |
-| POST | `/teams` | Admin | `{name, onCallScheduleRef?}` |
-| PATCH | `/teams/{teamId}` | Admin | Name, on-call schedule ref. |
+| POST | `/teams` | Admin | `{name, onCallScheduleRef?, leadIds?, escalationContactIds?}` |
+| PATCH | `/teams/{teamId}` | Admin | Name, on-call schedule ref, leads, escalation contacts (decision D1). |
 | PUT | `/teams/{teamId}/members` | Admin | Full member list. |
 | POST | `/teams/{teamId}/archive` | Admin | |
 | GET | `/seats` | Admin | `{plan, used, limit, purchased, byRole}` + seat list. |
@@ -283,7 +303,7 @@ Base `/api/v1`, JSON, errors as `ApiError` (common §3.6). "Member" = any active
 | GET | `/api-keys` | Admin | Never returns secrets. |
 | POST | `/api-keys` | Admin | `{name, role, expiresAt?}` → secret returned once. |
 | DELETE | `/api-keys/{apiKeyId}` | Admin | Revokes (soft). |
-| GET / PUT | `/sso` | Admin, Paid | SAML/OIDC config, `enforced`, `jitProvisioning`, group→role mappings. |
+| GET / PUT | `/sso` | Admin, Paid | SAML/OIDC config, `enforced`, `jitProvisioning`, `breakGlassEnabled` (decision B2), group→role mappings. |
 | POST | `/sso/scim-token` | Admin, Paid | Creates/rotates the SCIM token; returned once. |
 | GET | `/audit-events?entityType=&entityId=&actorId=&action=&from=&to=&cursor=` | Admin | Newest first; filtered by `AuditVisibilityFilter`. |
 
@@ -291,7 +311,12 @@ Base `/api/v1`, JSON, errors as `ApiError` (common §3.6). "Member" = any active
 
 | Method | Path | Notes |
 |--------|------|-------|
-| POST | `/auth/login` · `/auth/logout` | Firebreak-held login (see NFR-01 below). |
+| POST | `/auth/login` · `/auth/logout` | Firebreak-held login: email + password, then a TOTP code when enrolled (required for Admins) (decision B1, NFR-01). With SSO `enforced=true`, allowed only as break-glass (below). Rate-limited. |
+| POST | `/auth/totp/enroll` · `/auth/totp/verify` · DELETE `/auth/totp` | Enrol or remove TOTP. Admins cannot remove it. |
+| POST | `/auth/password-reset` · `/auth/password-reset/confirm` | Reset by emailed link (`AuthEmailSender`). |
+| POST | `/auth/login-link` | `{email}` → sends a new one-time sign-in link, only to PAGED_PROVISIONAL users; always returns 202 so it does not reveal which emails exist (decision A7). |
+| GET | `/auth/login-link/{token}` | Uses the one-time link and starts a session; redirects to the incident when the link names one. |
+| — | Break-glass | When SSO `enforced=true` and `breakGlassEnabled=true`, Admins and Responders may use `/auth/login` (password + TOTP; TOTP required for this path). Each use writes an `AuditEvent` and notifies admins via `AdminNotifier` (decision B2). Viewers never get break-glass. |
 | GET | `/auth/sso/{orgSlug}/start` | Redirects to the org's IdP. |
 | GET | `/auth/saml/{orgId}/metadata` | SP metadata for the customer's IdP. |
 | POST | `/auth/saml/{orgId}/acs` | SAML assertion consumer. |
@@ -301,6 +326,8 @@ Base `/api/v1`, JSON, errors as `ApiError` (common §3.6). "Member" = any active
 | GET, POST | `/scim/v2/Groups` | Groups map to Teams. |
 | GET, PUT, PATCH, DELETE | `/scim/v2/Groups/{id}` | DELETE → archive team. |
 | GET | `/scim/v2/ServiceProviderConfig`, `/ResourceTypes`, `/Schemas` | Discovery. |
+
+Billing-provider webhooks are received by `integrations` (common §3.4) and passed to `SubscriptionSync`; admin exposes no webhook endpoint.
 
 ---
 
@@ -312,9 +339,9 @@ Replaces the current `AdminPage` placeholder with an `AdminLayout` (left nav + o
 |-------|------------------|----------------|
 | `/admin/organisation` | `OrgSettingsPage` | admin |
 | `/admin/users`, `/admin/users/:id` | `UsersPage` (search, role/team/status filters, `InviteUserDialog`, `ChangeRoleDialog` with seat warning), `UserDetailPage` | admin |
-| `/admin/teams`, `/admin/teams/:id` | `TeamsPage`, `TeamDetailPage` (members, on-call schedule ref picker) | admin |
+| `/admin/teams`, `/admin/teams/:id` | `TeamsPage`, `TeamDetailPage` (members, leads, escalation contacts, on-call schedule ref picker) | admin |
 | `/admin/seats` | `SeatsPage` (`SeatUsageMeter`, `SeatlessParticipationList`, `UpgradePrompt`) | admin |
-| `/admin/plan` | `PlanPage` (Free vs Paid, entitlement list) | admin |
+| `/admin/plan` | `PlanPage` (Free vs Paid, entitlement list, checkout and billing-portal buttons, downgrade with the S11 check) | admin |
 | `/admin/api-keys` | `ApiKeysPage` (`CreateKeyDialog` shows secret once) | admin |
 | `/admin/sso` | `SsoPage` (SAML/OIDC form, SCIM token, group→role mappings) behind `PaidFeatureGate` | admin |
 | `/admin/audit-log` | `AuditLogPage` (filters, cursor paging, before/after diff view) | admin |
@@ -325,7 +352,8 @@ Replaces the current `AdminPage` placeholder with an `AdminLayout` (left nav + o
 | `/admin/templates`, `/admin/cadences` | hosted screen | comms |
 | `/admin/catalog` (incl. import) | hosted screen | catalog |
 | `/admin/integrations` | hosted screen | integrations |
-| `/settings/profile` | `ProfilePage` (own name, contact methods) | admin |
+| `/settings/profile` | `ProfilePage` (own name, contact methods incl. phone numbers, password, TOTP enrolment) | admin |
+| `/login`, `/login/link/:token`, `/login/reset` | `LoginPage` (email + password, then TOTP; SSO button; "email me a sign-in link" for provisional users), `LoginLinkPage`, `PasswordResetPage` | admin |
 
 **Design decision:** each owning feature exports an `adminRoutes` array (`{path, label, element}`) from its `index.ts`; `AdminLayout` only lists and mounts them. Admin holds no logic for those screens.
 
@@ -339,7 +367,7 @@ Shared exports for other features: `useAccess()` (role, `can(capability)`), `use
 |-----------|-----|
 | `firebreak-common` | Ids, `Actor`, `DomainEvent`, `AuditEvent`, `RequestContext`, exceptions. The only allowed dependency (common §3.2). |
 
-Inbound callers (they depend on admin): every module uses `AccessPolicy`, `Directory`, `Entitlements`; `people` uses `PagedParticipation`; `app` uses `ApiKeyAuthenticator` to build `RequestContext`; `integrations` implements `AdminNotifier`; `incident` implements `AuditVisibilityFilter`.
+Inbound callers (they depend on admin): every module uses `AccessPolicy`, `Directory`, `Entitlements`; `people` uses `PagedParticipation` (incl. `provisionPagedUser`) and `Directory.escalationContacts`; `app` uses `ApiKeyAuthenticator` to build `RequestContext`; `integrations` implements `AdminNotifier`, `AuthEmailSender` and `BillingProvider` and calls `SubscriptionSync`; `incident` implements `AuditVisibilityFilter`; `catalog` checks `EDIT_OWNED_SERVICE_LINKS` with `Directory.teamsOf`.
 
 ---
 
@@ -347,12 +375,12 @@ Inbound callers (they depend on admin): every module uses `AccessPolicy`, `Direc
 
 | NFR | What it means for admin |
 |-----|-------------------------|
-| NFR-01 (auth independence) | Login is on Firebreak's own infrastructure, multi-region with the app, and must not rely on a cloud region, DNS or auth SaaS that customers commonly run production on. **Design decision:** Firebreak keeps a local credential login (password + TOTP) for every user, so login has no external dependency at incident time. For SSO orgs: (a) sessions outlive a customer IdP outage (length is an open question); (b) Admins keep a break-glass local login even when `enforced=true`, because the customer's IdP may be part of the outage. |
-| NFR-02 | Login and access checks never call Slack or any integration. `AdminNotifier` failures are retried and never block admin actions. |
+| NFR-01 (auth independence) | Login is on Firebreak's own infrastructure, multi-region with the app, and must not rely on a cloud region, DNS or auth SaaS that customers commonly run production on. The MVP login is Firebreak's own email + password with TOTP, required for Admins and optional for others (decision B1), so login has no external dependency at incident time. For SSO orgs, break-glass local login (password + TOTP) is available to Admins **and** Responders when the org turns on `breakGlassEnabled`; every use is audited and admins are told (decision B2). SSO session length is not stretched to cover IdP outages; break-glass covers them. |
+| NFR-02 | Login and access checks never call Slack or any integration. `AdminNotifier`, `AuthEmailSender` and `BillingProvider` failures are retried and never block admin actions or a response. A billing-provider outage never changes plan or seats. |
 | NFR-03 | `AccessPolicy` / `Entitlements` are read on every request: in-memory cache per org, invalidated by admin's own events. Role changes reach open sessions within 2 s via push. |
 | NFR-05 | 5,000 users/org: cursor paging, indexed search on name/email, batch `Directory.users(...)`. Audit store indexed by (orgId, occurredAt) and (orgId, entityType, entityId). |
-| NFR-06 | TLS 1.2+; API keys, SCIM tokens and passwords stored only as salted hashes; OIDC client secrets and SAML keys in KMS; rate limits on login and key auth; OWASP checks on SAML (signature, replay, audience) and SCIM input. |
-| NFR-07 | Append-only store: app DB role has INSERT/SELECT only on audit tables; per-org hash chain (`prevHash`, `hash`) for tamper evidence. **Design decision:** the chain gives SOC 2 auditors proof of immutability. Retention ≥ 365 days; longer on Paid. |
+| NFR-06 | TLS 1.2+; API keys, SCIM tokens, one-time login links and passwords stored only as salted hashes; OIDC client secrets, SAML keys and TOTP secrets in KMS; rate limits on login and key auth; OWASP checks on SAML (signature, replay, audience) and SCIM input. |
+| NFR-07 | Append-only store: app DB role has INSERT/SELECT only on audit tables; per-org hash chain (`prevHash`, `hash`) for tamper evidence. **Design decision:** the chain gives SOC 2 auditors proof of immutability. Retention ≥ 365 days; longer on Paid. Personal User fields are pseudonymised at write time, so anonymisation never rewrites an entry (decision B4). |
 | NFR-08 | Audit entries about restricted incidents filtered via `AuditVisibilityFilter`. Data residency (later) will add `region` to Organisation. |
 | NFR-11 | Admin stores the policy and publishes `RetentionPolicyChanged`. Each owning module purges its own data using `OrgSettingsQuery.retention()`. Admin purges audit entries past `auditRetentionDays`. |
 
@@ -362,9 +390,9 @@ Inbound callers (they depend on admin): every module uses `AccessPolicy`, `Direc
 
 | Phase | Scope |
 |-------|-------|
-| **MVP** | Organisation + sign-up; users, teams, contact methods; on-call schedule ref on Team; RBAC Admin/Responder/Viewer and `AccessPolicy`; Free (≤ 5) and Paid plans with S1–S3, S7–S9; `Entitlements`; `PagedParticipation` grant (S5) — **Design decision:** shipped in MVP because paging and the Free limit are both MVP and §11.1 says billing never blocks a response; API keys; audit log store and query; retention policy; local login; Admin UI shell hosting other modules' config screens. |
-| **v1** | Seat management (FR-ADM-06): seats page, Viewer→Responder upgrade flow, purchased-seat warnings (S4), seatless-participation notice and digest (S6), `AdminNotifier`; SSO SAML/OIDC, SCIM, group→role mappings (S10). |
-| **Later** | Data residency region on Organisation (NFR-08). |
+| **MVP** | Organisation + sign-up; users, teams (with leads and escalation contacts, D1), contact methods incl. phone numbers (I3), `primaryTeamId` (H2); on-call schedule ref on Team; RBAC Admin/Responder/Viewer and `AccessPolicy` (incl. B5 catalog capability); Free (≤ 5) and Paid plans with S1–S3, S7–S9, S11; Paid plan bought through the billing provider (`BillingProvider`, `SubscriptionSync`, A1); `Entitlements`; `PagedParticipation` grant (S5) and provisional users with one-time email links (S12, A7) — **Design decision:** shipped in MVP because paging and the Free limit are both MVP and §11.1 says billing never blocks a response; API keys; audit log store and query with pseudonymised personal fields (B4); retention policy; local login with email + password + TOTP (B1) and `AuthEmailSender`; Admin UI shell hosting other modules' config screens. |
+| **v1** | Seat management (FR-ADM-06): seats page, Viewer→Responder upgrade flow, purchased-seat warnings (S4), seatless-participation notice and digest at most once per person per month (S6, A6), `AdminNotifier`; SSO SAML/OIDC, SCIM, group→role mappings (S10), break-glass login for Admins and Responders (B2); user anonymisation (B4). |
+| **Later** | Data residency region on Organisation (NFR-08); holiday calendar for working days (G4); "acted: yes/no" flag on seatless notices (A6). |
 
 ---
 
@@ -373,9 +401,9 @@ Inbound callers (they depend on admin): every module uses `AccessPolicy`, `Direc
 1. Signing up creates a FREE org whose creator is an ACTIVE Admin holding one paid seat.
 2. On FREE with 5 paid seats used, inviting a Responder or changing a Viewer to Responder returns `409 SEAT_LIMIT_FREE`, nothing changes, and the UI shows the upgrade prompt.
 3. Pending invites with a paid role count towards the seat limit.
-4. On PAID with `purchasedSeats = N` and N used, a role change returns `409 SEAT_WARNING_PURCHASED`; the same call with `acknowledgeSeatWarning=true` succeeds and publishes `OrgRoleChanged`.
+4. On PAID with `purchasedSeats = N` and N used, a role change returns `409 SEAT_WARNING_PURCHASED`; the same call with `acknowledgeSeatWarning=true` succeeds, publishes `OrgRoleChanged` and calls `BillingProvider.requestSeatQuantity(N + 1)`; `purchasedSeats` stays N until `SubscriptionSync` confirms.
 5. A Viewer paged into incident X (people calls `grantPagedParticipation`) gets `canActInIncident(X) == true` and `canActInIncident(Y) == false`, on FREE with 5/5 seats used.
-6. That grant publishes `SeatlessParticipationRecorded` once (repeat calls return `ALREADY_GRANTED`) and appears under `/seats/seatless-participation?status=NEW`.
+6. That grant publishes `SeatlessParticipationRecorded` once (repeat calls return `ALREADY_GRANTED`) and appears under `/seats/seatless-participation?status=NEW`. When the same user is paged into a second incident in the same calendar month, the grant is listed but `adminNotified` is false and admins get no second notice (decision A6).
 7. `grantPagedParticipation` for a Responder returns `NOT_NEEDED` and records nothing.
 8. No seat or plan rule ever turns `canActInIncident` from true to false for an open grant.
 9. Deactivating or demoting the last active Admin returns `409 LAST_ADMIN`.
@@ -388,8 +416,18 @@ Inbound callers (they depend on admin): every module uses `AccessPolicy`, `Direc
 16. `GET /users?query=` returns the first page in < 500 ms (p95) for an org with 5,000 users.
 17. SCIM `DELETE /Users/{id}` deactivates the user (record kept, seat released, `UserDeactivated` published).
 18. SCIM-created user whose mapped role would exceed the seat limit is created as VIEWER and admins are notified.
-19. With SSO `enforced=true`, non-Admins cannot use local login; Admins still can (break-glass).
+19. With SSO `enforced=true` and `breakGlassEnabled=false`, no one can use local login. With `breakGlassEnabled=true`, Admins and Responders can (password + TOTP) and Viewers cannot; each break-glass login writes an audit entry and notifies admins (decision B2).
 20. Admin UI shows nav entries for every hosted screen; those routes render components exported by their owning features.
+21. An Admin cannot finish signing in without a TOTP code; a Responder or Viewer without TOTP enrolled signs in with email + password only (decision B1).
+22. `PUT /org/plan {plan: FREE}` with 6 Admin + Responder seats used returns `409 DOWNGRADE_SEAT_LIMIT`. With 5, the org becomes FREE after the provider confirms, `Entitlements.has(org, SSO_SCIM)` is false, and the stored `SsoConfig` is unchanged; re-upgrading turns it back on (decision A2).
+23. A Paid org can hold 1 purchased seat (decision A4); `maxStatusPages` is 1 on both plans (decision A5).
+24. Creating API keys never changes seats used (decision A3).
+25. `provisionPagedUser` for an unknown email creates one ACTIVE VIEWER with source PAGED_PROVISIONAL, sends one sign-in link, and a second call returns the same user. The link works once, expires after 15 minutes, and the user can act only in incidents they hold a grant for (decision A7).
+26. Anonymising a DEACTIVATED user renames them "Former user #N", clears email and contact methods, publishes `UserAnonymised`, and their old audit entries still verify but show pseudonyms instead of personal data. Anonymising an ACTIVE user returns 409 (decision B4).
+27. A Responder in the owning team has `EDIT_OWNED_SERVICE_LINKS`; a Viewer does not; only Admins have `MANAGE_CATALOG` (decision B5).
+28. `Directory.escalationContacts` returns the escalation contacts when set, else the leads, else all ACTIVE members (decision D1).
+29. `PATCH /org` cannot change working days; `OrgSettingsQuery.settings` always returns MON–FRI (decision G4).
+30. A ContactMethod of type PUSH is rejected; phone numbers are accepted in E.164 form (decision I3).
 
 ---
 
@@ -397,23 +435,23 @@ Inbound callers (they depend on admin): every module uses `AccessPolicy`, `Direc
 
 | # | Item |
 |---|------|
-| OQ1 | **Seatless-participant notice path (proposed).** Admin cannot listen to `people` events. Proposal: `people` calls `admin.api.PagedParticipation.grantPagedParticipation(...)` when it pages a user (people → admin is allowed), and `endPagedParticipation(...)` when the incident closes or the person is removed. Admin then publishes `SeatlessParticipationRecorded`. Alternative considered: a generic event in common — rejected because only people and admin need it (common §2 "three modules" rule). People spec must honour this. |
-| OQ2 | Should admins be told about every seatless *paged* user, or only those who actually acted? This spec reports every grant; "acted" would need `people`/`actions` to call admin again. |
-| OQ3 | `incident.api.IncidentAccess.canEdit` is assumed to be `admin.AccessPolicy.canActInIncident(...)` AND restricted-incident membership. A paged user into a restricted incident must also be added as a member by `incident`/`people`. |
-| OQ4 | Paged people who are not Firebreak users at all (e.g. only in PagerDuty): can they get a provisional user? Not covered by requirements. |
-| OQ5 | `SeatlessParticipationRecorded` intentionally does not implement `IncidentEvent` (exception to common §3.3). Needs agreement in common. |
-| OQ6 | Billing and payment provider: how a Paid plan is bought and how purchased-seat overage (S4) is charged is not in requirement.md. `PUT /org/plan` is a placeholder. |
-| OQ7 | Downgrade Paid → Free with > 5 paid seats or Paid features configured (custom domain, SSO): what happens? Proposal: refuse until ≤ 5 seats; Paid features switch off but config is kept. |
-| OQ8 | Do API keys consume seats? Assumed no (they are not people). |
-| OQ9 | Is "6+" a minimum purchase on Paid, or can a Paid org buy fewer? Assumed ≥ 6 from §11.1. |
-| OQ10 | Number of status pages on Paid (Free = 1). |
-| OQ11 | Session length for SSO users during an IdP outage, and whether break-glass should be allowed for Responders too. |
-| OQ12 | Can one person belong to several orgs? Assumed no: a User belongs to one org; email is unique per org. |
-| OQ13 | MVP login method is not stated in requirement.md. Proposed local password + TOTP (NFR-01 rationale). |
-| OQ14 | Right-to-erasure for deactivated users vs. immutable audit (NFR-07) and indefinite incident retention (NFR-11). |
-| OQ15 | Who may edit the catalog: Admin-only here; `catalog` may want Responders to edit runbook links. |
-| A1 | `RequestContext` is implemented in `app` using `admin.api` (common §9). |
-| A2 | Org settings hold timezone and working days because `pir` (FR-DOC-07 "business days") and `comms` need them. |
+| OQ1 | Resolved: `people` calls `PagedParticipation.grantPagedParticipation(...)` when it pages a user and `endPagedParticipation(...)` when they are done; admin then publishes `SeatlessParticipationRecorded` (confirmed in the people spec). |
+| OQ2 | Resolved (decision A6): admins hear about every seatless paged person, at most once per person per month (S6). |
+| OQ3 | Resolved: `IncidentAccess.canEdit` = `AccessPolicy.canActInIncident(...)` AND restricted-incident membership; `people` adds every paged user as a `PAGED` member (confirmed in the incident and people specs). |
+| OQ4 | Resolved (decision A7): a provisional Viewer is created from the email and signs in by one-time link (S12, `provisionPagedUser`). |
+| OQ5 | Resolved (decision K3): `SeatlessParticipationRecorded` is not an `IncidentEvent`; recorded as an exception in common §3.3. |
+| OQ6 | Resolved (decision A1): a billing provider (e.g. Stripe Billing) owns subscription and seat count; admin stores what `SubscriptionSync` reports. |
+| OQ7 | Resolved (decision A2): downgrade only when Admin + Responder seats ≤ 5; Paid features off, config kept (S11). |
+| OQ8 | Resolved (decision A3): API keys never use a seat (S1). |
+| OQ9 | Resolved (decision A4): no minimum; Paid is per seat at any size. |
+| OQ10 | Resolved (decision A5): one status page per org in MVP and v1. |
+| OQ11 | Resolved (decision B2): opt-in break-glass local login for Admins and Responders, audited, admins told. |
+| OQ12 | Resolved (decision B3): one org per user in MVP. |
+| OQ13 | Resolved (decision B1): Firebreak email + password with TOTP, required for Admins, optional for others. |
+| OQ14 | Resolved (decision B4): anonymise to "Former user #N"; audit keeps user id only, with personal fields pseudonymised. |
+| OQ15 | Resolved (decision B5): Admins edit everything; owning-team Responders edit runbook links and dependencies. |
+| A1 | `RequestContext` is implemented in `app` using `admin.api` (decision K2, common §2). |
+| A2 | Org settings hold timezone and working days because `pir` (FR-DOC-07 "business days") and `comms` need them. Working days are fixed Mon–Fri with no holidays (decision G4). |
 | A3 | Teams are archived, never hard-deleted, so `catalog` service ownership references stay valid; `catalog` reacts to `TeamArchived`. |
 | A4 | Every module publishes `AuditEvent` for its own changes (common §3.3); admin does not audit on their behalf. |
 | A5 | No organisation deletion / tenant offboarding flow is in requirement.md, so admin publishes no `OrganisationDeleted` event; consumers must not rely on one. Data removal is driven only by the retention policy (`RetentionPolicyChanged` + `OrgSettingsQuery.retention()`, NFR-11). Add an event here if offboarding is ever specified. |

@@ -38,10 +38,10 @@ This spec has two jobs:
 |------|------|-------|
 | `OrgId`, `UserId`, `TeamId`, `ServiceId`, `IncidentId` | `record` wrapping a `UUID` | The only ids shared through common, because nearly every module references them. All other ids (e.g. `ActionId`, `HypothesisId`) live in the owning module's `api`. |
 | `DomainEvent` | interface | Exists today with `occurredAt()`. Extended with `eventId()` (a `UUID`, unique per event, so consumers such as timeline and reporting can de-duplicate and be idempotent) and `orgId()` (every event is tenant-scoped). |
-| `IncidentEvent` | interface extends `DomainEvent` | Adds `incidentId()` and `actor()`. Every event about a specific incident implements it, so `firebreak-timeline` can record it generically. |
+| `IncidentEvent` | interface extends `DomainEvent` | Adds `incidentId()`, `actor()` and `default boolean timelineVisible() { return true; }`. Every event about a specific incident implements it, so `firebreak-timeline` can record it generically. An event overrides `timelineVisible()` to return `false` when it is incident-scoped but must not appear on the timeline, e.g. PIR editing events (decision G2). |
 | `Actor` | sealed interface | `UserActor(UserId)`, `SystemActor(String component)`, `IntegrationActor(String source)` — e.g. an alert webhook or a Slack command. Needed by FR-DOC-01 ("timestamp and actor"). |
 | `AuditEvent` | record implementing `DomainEvent` | `orgId, actor, entityType, entityId, action (CREATED/UPDATED/DELETED), before (JSON), after (JSON), occurredAt`. Every module publishes one for each change to its own data. `firebreak-admin` stores them (NFR-07). |
-| `RequestContext` | interface | Current `OrgId` and `Actor`, resolved from the authenticated request. Implemented in `firebreak-app`/`firebreak-admin`; modules only read it. |
+| `RequestContext` | interface | Current `OrgId` and `Actor`, resolved from the authenticated request. The interface lives here; it is implemented in `firebreak-app` using `admin.api` (decision K2). Modules only read it. |
 | `FirebreakException` hierarchy | classes | `NotFoundException`, `ForbiddenException`, `ConflictException`, `ValidationException`. Mapped to HTTP by `firebreak-app`. |
 | `ApiError` | record | REST error body: `code`, `message`, `details[]`, `traceId`. |
 | `Clock` usage | convention | Modules inject `java.time.Clock`; never call `Instant.now()` directly. |
@@ -102,6 +102,8 @@ If a module needs something not on its list, its spec records it under **Open qu
 
 - Events a module publishes are Java `record`s in `com.firebreak.<area>.api.events`, named in past tense: `IncidentDeclared`, `RoleAssigned`, `StatusUpdatePublished`.
 - Every event implements `DomainEvent`; events about one incident implement `IncidentEvent` (so `timeline` records them, FR-DOC-01).
+- `timeline` records an `IncidentEvent` only when `timelineVisible()` is true (the default). Events that are about an incident but are not incident history override it to return `false`: PIR editing events (`PirSectionEdited`, `PirCommentAdded`, `PirStatusChanged`, `ContributingFactorsChanged`, decision G2) and update reminders (`UpdateReminderSent`, decision E5). `timeline` keeps no ignore list of its own.
+- **Agreed exception (decision K3):** `SeatlessParticipationRecorded` (admin) carries an `incidentId` but is **not** an `IncidentEvent`. It is a billing fact, not incident history, so it never reaches the timeline.
 - Events are published in-process with Spring's `ApplicationEventPublisher` and consumed with Spring Modulith `@ApplicationModuleListener` (transactional, async after commit). When persistence arrives, the Spring Modulith event publication registry makes delivery reliable.
 - Events carry ids and the changed values, not whole aggregates.
 - Every state change also publishes an `AuditEvent` (common) with before/after values.
@@ -143,7 +145,7 @@ Every module `specs.md` uses these sections:
 
 ### 3.8 Event catalog
 
-Built from the reconciled module specs. The owner's "Events published" section is the source of truth for names and fields; consumers use these names exactly. IE = implements `IncidentEvent` (recorded by `timeline`'s generic listener; events without a timeline mapper become `OTHER` entries, timeline §6.2). Every module also publishes `AuditEvent` (common, consumed by `admin`). `app` relays events each owner marks as pushed (§3.6). There is **no** organisation-deletion event and **no** incident-deletion event: data removal follows the retention policy (`RetentionPolicyChanged`).
+Built from the reconciled module specs. The owner's "Events published" section is the source of truth for names and fields; consumers use these names exactly. IE = implements `IncidentEvent` (recorded by `timeline`'s generic listener when `timelineVisible()` is true, §3.3; events without a timeline mapper become `OTHER` entries, timeline §6.2). Every module also publishes `AuditEvent` (common, consumed by `admin`). `app` relays events each owner marks as pushed (§3.6). There is **no** organisation-deletion event and **no** incident-deletion event: data removal follows the retention policy (`RetentionPolicyChanged`).
 
 | Event | Owner | IncidentEvent? | Main consumers |
 |-------|-------|:--------------:|----------------|
@@ -152,11 +154,12 @@ Built from the reconciled module specs. The owner's "Events published" section i
 | `PlanChanged` | admin | no | statuspage, comms, reporting |
 | `UserCreated` / `UserUpdated` | admin | no | people, comms, pir (name cache), reporting (`UserCreated`) |
 | `UserDeactivated` / `UserReactivated` | admin | no | people, comms, actions, pir, integrations |
+| `UserAnonymised` | admin | no | people, comms, pir, reporting, integrations — drop cached names and contact details (decision B4) |
 | `OrgRoleChanged` | admin | no | people, reporting, app push |
 | `TeamCreated` / `TeamUpdated` | admin | no | catalog, people |
 | `TeamArchived` | admin | no | catalog (`ownerMissing`) |
 | `TeamMembershipChanged` | admin | no | people, comms |
-| `SeatThresholdReached`, `SeatlessParticipationRecorded` | admin | no (by design, admin OQ5) | admin UI; reporting (`SeatlessParticipationRecorded`) |
+| `SeatThresholdReached`, `SeatlessParticipationRecorded` | admin | no (agreed exception, decision K3) | admin UI; reporting (`SeatlessParticipationRecorded`) |
 | `ApiKeyCreated` / `ApiKeyRevoked`, `SsoSettingsChanged` | admin | no | audit only |
 | `RetentionPolicyChanged` | admin | no | every module holding incident data (context, statuspage, pir, reporting, …) |
 | `ServiceCreated` / `ServiceUpdated` | catalog | no | incident, people, reporting |
@@ -192,13 +195,13 @@ Built from the reconciled module specs. The owner's "Events published" section i
 | `RecentChangesRefreshed`, `CatchUpSummaryGenerated` (Later) | context | yes | app push only |
 | `StatusUpdatePublished` | comms | yes | timeline, actions, reporting, integrations (webhooks) |
 | `StatusUpdateDeliveryFailed` | comms | yes | app push |
-| `UpdateReminderSent` | comms | yes | timeline (optional) |
+| `UpdateReminderSent` | comms | yes (`timelineVisible()` false, decision E5) | app push only; not on the timeline |
 | `UpdateOverdue` | comms | yes | timeline, reporting |
 | `UpdateCadenceChanged` | comms | yes | app push (context panel), integrations (Slack pin), reporting |
 | `ApprovalRequested` | comms | yes | timeline, app push |
-| `ApprovalDecided` / `ApprovalCancelled` | comms | yes | statuspage, timeline (`ApprovalDecided`) |
+| `ApprovalDecided` / `ApprovalCancelled` | comms | yes | statuspage, timeline (`ApprovalDecided`; its `decision` can be APPROVED, REJECTED or BYPASSED — SEV1 IC bypass with a reason, decision E3) |
 | `ComponentStateChanged` | statuspage | no (nullable `incidentId`) | timeline (when `incidentId` set), app push |
-| `PublicUpdatePublished` | statuspage | yes | timeline, actions (checklist auto-complete) |
+| `PublicUpdatePublished` | statuspage | yes | timeline, actions (checklist auto-complete); carries `approvalBypassed` (decision E3) |
 | `PublicUpdateSubmittedForApproval` | statuspage | yes | timeline |
 | `MaintenanceScheduled`, `MaintenanceStateChanged` | statuspage | no | — (UI) |
 | `StatusPageSnapshotPublished` / `StatusPageSnapshotFailed` | statuspage | no | app push (admin UI) |
@@ -211,7 +214,7 @@ Built from the reconciled module specs. The owner's "Events published" section i
 | `PirCreated` | pir | yes | timeline, reporting |
 | `PirPublished` | pir | yes | timeline, reporting |
 | `PirOwnerChanged`, `PirSubmittedForReview`, `PirReviewRecorded`, `PirAmended` | pir | yes | timeline |
-| `PirSectionEdited`, `PirCommentAdded`, `PirStatusChanged`, `ContributingFactorsChanged` | pir | yes | app push (timeline opt-out, pir OQ-5) |
+| `PirSectionEdited`, `PirCommentAdded`, `PirStatusChanged`, `ContributingFactorsChanged` | pir | yes (`timelineVisible()` false, decision G2) | app push only; not on the timeline |
 | `PirDueSoon`, `PirOverdue`, `PirExported` | pir | yes | — (reminder / export record) |
 | `ConnectionCreated`, `ConnectionStatusChanged`, `ConnectionDisconnected`, `OutboundWebhookDisabled` | integrations | no | app push |
 | `IncidentResourceStatusChanged` | integrations | yes | app push, timeline |
@@ -237,6 +240,7 @@ Every SPI declared under `com.firebreak.<area>.api.spi` (§3.4). Names and signa
 | `StatusEmailSender` | statuspage | integrations | MVP |
 | `StatusSmsSender` | statuspage | integrations | v1 |
 | `StatusWebhookSender` | statuspage | integrations | v1 |
+| `SignupQueue` (durable queue for status-page sign-ups while the API is down; decision E6) | statuspage | integrations (or app infrastructure) | v1 |
 | `IssueTracker` | actions | integrations | MVP (Jira) / v1 (Linear, GitHub) |
 | `ActionNotifier` | actions | integrations | v1 |
 | `PirDocExporter` | pir | integrations | v1 |
@@ -244,8 +248,13 @@ Every SPI declared under `com.firebreak.<area>.api.spi` (§3.4). Names and signa
 | `PirNarrativeDrafter` | pir | integrations | Later |
 | `AdminNotifier` | admin | integrations | v1 |
 | `AuditVisibilityFilter` | admin | incident | MVP |
+| `AuthEmailSender` (invites, password reset, one-time sign-in links; decisions B1, A7) | admin | integrations | MVP |
+| `BillingProvider` (checkout, seat quantity, plan change; decision A1) | admin | integrations | MVP |
+| `OnCallReferenceValidator` (checks on-call references when a service is saved; decision D3) | catalog | integrations | v1 |
 
-`incident`, `catalog`, `timeline`, `reporting` and `integrations` declare no SPIs. Every implementer depends on the declarer, as §3.2 requires.
+Inbound billing-provider webhooks are received by `integrations` and handed to `admin.api.SubscriptionSync` (§3.4).
+
+`incident`, `timeline`, `reporting` and `integrations` declare no SPIs. Every implementer depends on the declarer, as §3.2 requires.
 
 ---
 
@@ -276,9 +285,12 @@ Java standard library and `spring-modulith` annotations only. No other Firebreak
 - No class in common references a product-area concept (incident state, severity, role, …).
 - `ModuleStructureTest` passes with common as an `OPEN` module.
 - All shared ids reject `null` and serialise to/from a plain UUID string in JSON.
-- Every module's events implement `DomainEvent`, and every incident-scoped event implements `IncidentEvent` (checked by an ArchUnit rule to be added to `ModuleStructureTest`).
+- Every module's events implement `DomainEvent`, and every incident-scoped event implements `IncidentEvent` (checked by an ArchUnit rule to be added to `ModuleStructureTest`). The rule allows one listed exception: `SeatlessParticipationRecorded` (decision K3).
+- `IncidentEvent.timelineVisible()` returns `true` unless an event overrides it; the PIR editing events and `UpdateReminderSent` return `false` (decisions G2, E5).
+- `RequestContext` has no implementation in common or `admin`; its only implementation is in `app` (decision K2).
 
 ## 9. Open questions and assumptions
 
 - **Assumption:** in-process events are enough while Firebreak is one deployable. If modules are later split into services, the same event records become message schemas.
-- **Open:** whether `RequestContext` lives in common (interface) with its implementation in `admin` or `app`. This spec assumes interface in common, implementation in `app` using `admin.api`.
+- Resolved (decision K2): `RequestContext` interface in common, implementation in `app` using `admin.api`.
+- Resolved (decision K3): `SeatlessParticipationRecorded` is not an `IncidentEvent` (§3.3 exception).

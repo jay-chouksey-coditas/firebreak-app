@@ -22,7 +22,7 @@ Give responders, newcomers and stakeholders one shared, current picture of what 
 | Linked-alert display | Read view over alerts owned by `incident` (FR-CTX-03). Context stores no alert data. |
 | Recent changes | Snapshot of deploys / flag / config changes fetched through the `ChangeSource` SPI (FR-CTX-04). |
 | Dependency view | Read view over `catalog` graph with affected services highlighted (FR-CTX-05). |
-| Evidence | Graphs, log snippets, screenshots, links; PII redaction (FR-CTX-06, NFR-08). |
+| Evidence | Graphs, log snippets and log files, screenshots, links, PDF/CSV/JSON files; manual PII redaction (FR-CTX-06, NFR-08). |
 | Hypotheses | Statement + open / confirmed / ruled out (FR-CTX-07). |
 | Similar past incidents | Ranked list with resolution, fetched through the `PastIncidentSource` SPI implemented by `pir` (FR-CTX-08). |
 | AI catch-up summary | Phase 3 (FR-CTX-09). |
@@ -96,17 +96,27 @@ Design decision: customers and regions are free-text tags (with autocomplete fro
 | Attribute | Type | Rule |
 |-----------|------|------|
 | `id` | EvidenceId | |
-| `kind` | enum `GRAPH`, `LOG_SNIPPET`, `SCREENSHOT`, `LINK` | the four kinds named in FR-CTX-06 |
+| `kind` | enum `GRAPH`, `LOG_SNIPPET`, `SCREENSHOT`, `LINK`, `FILE` | the four kinds named in FR-CTX-06, plus `FILE` for uploaded PDF, CSV and JSON documents (decision F4) |
 | `title` | string | required, ≤ 200 chars |
 | `caption` | text | optional, ≤ 2,000 chars |
 | `url` | string | required for `LINK`; optional for `GRAPH` (dashboard link); `http`/`https` only |
-| `textBody` | text | required for `LOG_SNIPPET`, ≤ 64 KB, stored inline |
-| `blob` | `blobKey`, `contentType`, `sizeBytes`, `sha256` | required for `SCREENSHOT`; optional for `GRAPH` (image) |
+| `textBody` | text | `LOG_SNIPPET` pasted text, ≤ 64 KB, stored inline |
+| `blob` | `blobKey`, `contentType`, `sizeBytes`, `sha256` | required for `SCREENSHOT` and `FILE`; optional for `GRAPH` (image); for `LOG_SNIPPET`, an uploaded text/log file instead of `textBody` |
 | `capturedAt` | Instant | optional: when the graph/log is from (may be before `attachedAt`) |
 | `attachedBy`, `attachedAt` | Actor, Instant | |
 | `redaction` | enum `NONE`, `PARTIAL`, `REMOVED` + `redactedBy`, `redactedAt`, `reason` | see §3.6 |
 
-Invariants: exactly the fields required by `kind` are present; blobs ≤ 25 MB; allowed image types `png`, `jpeg`, `gif`, `webp` (Design decision: limits keep uploads fast and previews safe; revisit in Open questions).
+Invariants: exactly the fields required by `kind` are present; `LOG_SNIPPET` has `textBody` or a blob, not both.
+
+**Upload limits (decision F4):** each file ≤ 25 MB. Allowed types, checked by content (§4.3), and the kind each goes to:
+
+| Type | Kind |
+|------|------|
+| Images: `png`, `jpeg`, `gif`, `webp` | `SCREENSHOT` or `GRAPH` |
+| Plain text / logs (`.txt`, `.log`, UTF-8 text) | `LOG_SNIPPET` |
+| `PDF`, `CSV`, `JSON` | `FILE` |
+
+Anything else is rejected with 400.
 
 ### 3.4 Hypothesis
 
@@ -138,19 +148,24 @@ Design decision: the note is required so newcomers see *why* a path was ruled ou
 
 | Entity | Attributes | Rule |
 |--------|-----------|------|
-| `RecentChange` | `id`, `sourceKey` (e.g. `github`), `externalId`, `kind` (`DEPLOYMENT`, `FEATURE_FLAG`, `CONFIG`), `serviceId`, `title`, `author` (string), `environment` (optional), `occurredAt`, `url` | unique on (`incidentId`, `sourceKey`, `externalId`); only for affected services; `occurredAt` inside the fetch window |
+| `RecentChange` | `id`, `sourceKey` (e.g. `github`), `externalId`, `kind` (`DEPLOYMENT`, `FEATURE_FLAG`, `CONFIG`), `serviceId`, `title`, `author` (string), `environment` (optional), `occurredAt`, `url` | unique on (`incidentId`, `sourceKey`, `externalId`); only for affected services, not their upstream services (decision F1); `occurredAt` inside the fetch window |
 | `ChangeFetch` | `fetchedAt`, `windowFrom`, `windowTo`, `serviceIds`, per-source status (`OK`, `FAILED`, `TIMED_OUT`, + message) | latest one shown in UI as "last checked" |
 
 Design decision: changes are **pulled and stored as a snapshot** on declaration and when affected services change, not fetched on page load — keeps the page under 2 s (NFR-03), keeps working if a CI tool is down (NFR-02), and keeps the data stable for the PIR.
 Design decision: default window = 24 h before the incident's detected time (declared time if no detected time) up to now; the "Refresh" call extends `windowTo` to now.
+Decision F2: the 24 h window is a fixed default, not an org setting. The UI can filter the stored changes (time range inside the window, service, kind).
+Decision F1: only affected services are covered (FR-CTX-04). A toggle for direct upstream services may be added later.
 
 ### 3.6 Redaction (NFR-08)
 
 | Kind | Redaction options |
 |------|-------------------|
 | `LOG_SNIPPET` | `PARTIAL`: replace given character ranges with `[REDACTED]` |
-| `SCREENSHOT`, `GRAPH` image | `PARTIAL`: replace the blob with a masked copy (masking is done in the browser, uploaded with the request) |
+| `LOG_SNIPPET` file, `FILE` CSV / JSON | `PARTIAL`: replace given character ranges with `[REDACTED]`; the blob is replaced by the redacted copy |
+| `SCREENSHOT`, `GRAPH` image, `FILE` PDF | `PARTIAL`: replace the blob with a masked or redacted copy made by the user (images masked in the browser), uploaded with the request and type-checked again |
 | any kind | `REMOVED`: delete text/blob/url, keep a tombstone (title "Redacted evidence", who, when, reason) |
+
+Decision F3: redaction is manual only. Automatic PII detection in attachments is deferred to a later phase.
 
 Invariants: the original text or blob is **purged** (blob deleted from storage, text overwritten), not hidden. Redaction is allowed in any incident state, including Closed. Audit events for evidence store only metadata and `sha256`, never the content (otherwise the audit log would keep the PII).
 
@@ -234,9 +249,10 @@ Phase 3 SPIs (FR-CTX-09):
 |------|----------|
 | Metadata | PostgreSQL table `evidence` (Flyway, when persistence lands — README). |
 | Blobs | S3-compatible object storage behind an internal port `context.internal.BlobStore` (`put`, `open`, `delete`); local-disk adapter for dev/tests. Key = `{orgId}/{incidentId}/{evidenceId}/{uuid}`. |
+| Region | Decision F5: one bucket in the app's own region in MVP. When data residency arrives, buckets per region; the key layout already allows it. |
 | Encryption | Server-side encryption with KMS-managed keys; TLS in transit (NFR-06). |
 | Download | Streamed through `GET …/evidence/{id}/content` after the access check. No public or pre-signed URLs. Design decision: keeps restricted-incident access at the API (NFR-08). |
-| Safety | Content type checked by magic bytes, not just header; served with `Content-Disposition` and `X-Content-Type-Options: nosniff` (NFR-06 OWASP). |
+| Safety | Size ≤ 25 MB, checked while streaming. Content type checked by content, not just header: magic bytes for images and PDF (`%PDF-`); valid UTF-8 with no NUL bytes for text, logs and CSV; JSON must parse (F4). Served with `Content-Disposition` (images inline, everything else as attachment) and `X-Content-Type-Options: nosniff` (NFR-06 OWASP). |
 | Retention | Follows incident data retention (NFR-11); purged blobs are deleted at once. |
 
 Design decision: object storage is plain infrastructure, not an external product integration, so it stays inside context rather than an SPI.
@@ -254,7 +270,7 @@ Rationale: one source of truth for cadence; no copy that can go stale.
 
 ### 4.5 Similar past incidents (FR-CTX-08)
 
-- Context gathers the current incident's affected services (`incident.api`) and alert fingerprints (`AlertQueryService`) and calls `PastIncidentSource.findSimilar`. `pir` searches its archive: same org, state Resolved / PIR / Closed, viewer can view (restricted ones skipped silently — NFR-08). Design decision: last 12 months.
+- Context gathers the current incident's affected services (`incident.api`) and alert fingerprints (`AlertQueryService`) and calls `PastIncidentSource.findSimilar`. `pir` searches its archive: same org, state Resolved / PIR / Closed, viewer can view (restricted ones skipped silently — NFR-08). Decision F2: fixed 12-month lookback, not an org setting; the UI can filter the results by age.
 - Score (computed by the implementation, proposed): shared affected services (weight 3 each), shared alert fingerprints (weight 2 each), title word overlap (weight 1). Top N by score, score > 0.
 - `resolution` = confirmed hypotheses + last current-state "what we're doing" text of that incident (both owned here), plus the PIR summary and link returned by `pir`.
 - No implementation present (e.g. before v1) → empty list.
@@ -269,7 +285,7 @@ All implement `IncidentEvent` (orgId, incidentId, actor, occurredAt). Every chan
 |-------|--------------|:-:|----------------|
 | `ImpactSummaryUpdated` | summary, affectedCustomers, affectedRegions, version | yes | timeline, integrations, pir (archive text) |
 | `CurrentStateUpdated` | whatWeKnow, whatWeAreDoing, version | yes | integrations (Slack pin), timeline |
-| `EvidenceAttached` | evidenceId, kind, title, url (LINK only), capturedAt | yes | timeline (FR-CTX-06, FR-DOC-01) |
+| `EvidenceAttached` | evidenceId, kind (incl. `FILE`), title, url (LINK only), capturedAt | yes | timeline (FR-CTX-06, FR-DOC-01) |
 | `EvidenceRedacted` | evidenceId, mode (PARTIAL/REMOVED), reason | yes | timeline (on `REMOVED`, scrubs its copied label/url/title; `PARTIAL` needs no change — timeline spec T2) |
 | `HypothesisRecorded` | hypothesisId, statement | yes | timeline |
 | `HypothesisStatusChanged` | hypothesisId, from, to, note | yes | timeline (actions and pir read hypotheses via `HypothesisService` / `ContextSnapshotService`) |
@@ -307,7 +323,7 @@ Base `/api/v1/incidents/{incidentId}`. **View** = can view incident (any org rol
 | GET | `/current-state/history` | View | newest first |
 | GET | `/linked-alerts` | View | |
 | GET | `/evidence` | View | metadata only |
-| POST | `/evidence` | Edit | JSON for LINK / LOG_SNIPPET; `multipart/form-data` for SCREENSHOT / GRAPH image |
+| POST | `/evidence` | Edit | JSON for LINK / pasted LOG_SNIPPET; `multipart/form-data` for SCREENSHOT, GRAPH image, LOG_SNIPPET file and FILE (PDF, CSV, JSON). 400 if > 25 MB or not an allowed type (F4) |
 | GET | `/evidence/{evidenceId}` | View | |
 | GET | `/evidence/{evidenceId}/content` | View | streams blob or text; 410 if REMOVED |
 | POST | `/evidence/{evidenceId}/redactions` | Edit | body: mode, ranges[] or masked file, reason |
@@ -326,19 +342,19 @@ Errors use `ApiError`. Same endpoints serve the public API with API keys (§6 "R
 
 ## 8. Frontend (`frontend/apps/web/src/features/context/`)
 
-Design decision: context is shown **inside the incident page**, not as a separate area. The feature exports panels; the incident page lays them out with `CurrentStatePanel` pinned at the top (FR-CTX-02). `ContextPage` becomes an incident tab (`incidents/:incidentId/investigation`) holding the larger views. Removing the top-level "Context" nav entry in `areas.tsx` needs the shell owner's agreement (Open questions).
+Decision F6: context is shown **inside the incident page**, not as a separate area. There is no top-level "Context" nav item; its entry is removed from `areas.tsx`. The feature exports panels; the incident page lays them out with `CurrentStatePanel` pinned at the top (FR-CTX-02). `ContextPage` becomes the "Context" tab on the incident page (`incidents/:incidentId/context`) holding the larger views. Timeline and actions follow the same pattern (their own specs).
 
 | Component | Shows | Phase |
 |-----------|-------|-------|
 | `CurrentStatePanel` | Know / doing, last edited by/at, **next update due** (from comms hook), edit in place with conflict message on 409 | MVP |
 | `ImpactCard` | Impact text, customer and region chips, affected services (from incident, edited via incident's API) | MVP |
 | `LinkedAlertsList` | Alert title, source, FIRING/RESOLVED badge, duration, "Open dashboard" link | MVP |
-| `EvidenceList` / `AttachEvidenceDialog` | Thumbnails, snippets (monospace, collapsed), links; drag-drop and paste screenshot | MVP |
-| `RedactEvidenceDialog` | Select text ranges or draw boxes over an image; or remove entirely | MVP |
+| `EvidenceList` / `AttachEvidenceDialog` | Thumbnails, snippets (monospace, collapsed), links, file chips (PDF/CSV/JSON/log) with download; drag-drop and paste screenshot; shows the 25 MB limit and allowed types before upload (F4) | MVP |
+| `RedactEvidenceDialog` | Select text ranges or draw boxes over an image; upload a redacted PDF copy; or remove entirely (manual only, F3) | MVP |
 | `HypothesisBoard` | Grouped Open / Confirmed / Ruled out, note shown under each; ruled-out items visible, not hidden | v1 |
-| `RecentChangesFeed` | Changes sorted newest first, by service, with kind icon, "last checked" and failed-source warnings | v1 |
+| `RecentChangesFeed` | Changes sorted newest first, by service, with kind icon, "last checked" and failed-source warnings; filters for time range (inside the fixed 24 h window), service and kind (F2) | v1 |
 | `DependencyGraphView` | Graph, affected services highlighted, depth selector; list fallback for screen readers | v1 |
-| `SimilarIncidentsList` | Title, severity, match reasons, resolution, PIR link (all from `/similar-incidents`) | v1 |
+| `SimilarIncidentsList` | Title, severity, match reasons, resolution, PIR link (all from `/similar-incidents`); age filter inside the fixed 12-month lookback (F2) | v1 |
 | `CatchUpSummaryCard` | AI summary with "AI-generated" label and timestamp | Later |
 
 - API client and types in the feature folder; shared ids from `@firebreak/shared`.
@@ -380,9 +396,9 @@ No other module. `integrations`, `timeline` and `pir` implement context's SPIs, 
 
 | Phase | Scope |
 |-------|-------|
-| **MVP** | ImpactSummary (FR-CTX-01), current-state summary + history (FR-CTX-02), linked alerts (FR-CTX-03), evidence of all four kinds + redaction (FR-CTX-06, NFR-08), `/context` aggregate, events + audit. |
+| **MVP** | ImpactSummary (FR-CTX-01), current-state summary + history (FR-CTX-02), linked alerts (FR-CTX-03), evidence of all kinds incl. `FILE` uploads up to 25 MB + manual redaction (FR-CTX-06, NFR-08, F3, F4), blobs in the app's region (F5), `/context` aggregate, Context tab on the incident page (F6), events + audit. |
 | **v1** | Recent changes + `ChangeSource` SPI (FR-CTX-04), dependency view (FR-CTX-05), hypotheses (FR-CTX-07), similar past incidents via `PastIncidentSource` (FR-CTX-08). |
-| **Later** | AI catch-up summary + its SPIs (FR-CTX-09). |
+| **Later** | AI catch-up summary + its SPIs (FR-CTX-09). Candidates, not planned: automatic PII detection in attachments (F3), direct-upstream toggle for recent changes (F1), per-region evidence buckets for data residency (F5). |
 
 ---
 
@@ -400,7 +416,7 @@ No other module. `integrations`, `timeline` and `pir` implement context's SPIs, 
 
 **Evidence and privacy**
 7. Attaching a LINK, LOG_SNIPPET, SCREENSHOT and GRAPH each publishes `EvidenceAttached`, and timeline shows an entry with actor and timestamp.
-8. A 26 MB upload or a file whose bytes are not an allowed image type is rejected with 400.
+8. A 26 MB upload is rejected with 400. A PNG, a `.log` text file, a PDF, a CSV and a JSON file of ≤ 25 MB are accepted (as SCREENSHOT, LOG_SNIPPET, FILE, FILE, FILE). An executable, or a file whose content does not match an allowed type (e.g. a `.pdf` without `%PDF-`, invalid JSON), is rejected with 400 (F4).
 9. After `PARTIAL` redaction of a snippet, `/content` returns `[REDACTED]` in the given ranges and no stored copy (DB, blob store, audit log) contains the original text.
 10. After `REMOVED` redaction the blob is gone from storage and `/content` returns 410.
 11. A Viewer gets 403 on every write endpoint; a paged user without a seat can write (FR-ADM-06).
@@ -411,7 +427,7 @@ No other module. `integrations`, `timeline` and `pir` implement context's SPIs, 
 14. CONFIRMED → RULED_OUT returns 409; CONFIRMED → OPEN → RULED_OUT succeeds.
 
 **Recent changes, graph, similar (v1)**
-15. On declaration with two affected services and two configured sources, changes from the 24 h window are stored; a source that times out shows as FAILED and the others still appear.
+15. On declaration with two affected services and two configured sources, changes from the 24 h window are stored; a source that times out shows as FAILED and the others still appear. Changes to an upstream service that is not affected are not fetched (F1).
 16. Changing affected services triggers a re-fetch for the new set.
 17. `/dependency-graph?depth=1` returns affected services flagged plus their direct upstream and downstream services from catalog.
 18. `/similar-incidents` passes services, fingerprints, title and viewer to `PastIncidentSource`; with pir's implementation it ranks a past incident sharing a service and an alert fingerprint above one sharing only title words, and never returns restricted incidents the caller cannot view.
@@ -419,6 +435,9 @@ No other module. `integrations`, `timeline` and `pir` implement context's SPIs, 
 **Lifecycle**
 19. After the incident is Closed, writes return 409, but redaction still succeeds.
 20. `ModuleStructureTest` passes: context uses only `common`, `admin`, `catalog`, `incident` `api` packages.
+
+**Frontend**
+21. The web app has no top-level "Context" nav item; `incidents/:incidentId/context` shows the Context tab on the incident page (F6).
 
 ---
 
@@ -443,10 +462,10 @@ No other module. `integrations`, `timeline` and `pir` implement context's SPIs, 
 
 1. Resolved: common §3.2 now lets `comms` depend on `context` (FR-COM-09 drafting, template placeholders).
 2. Resolved: common §3.2 now lets `people` depend on `context` (FR-PPL-07 handover reads current state and hypotheses).
-3. Should recent changes also cover direct upstream dependencies, not only affected services? FR-CTX-04 says affected services only; spec follows that.
-4. Should the 24 h change window and the 12-month similar-incident lookback be org-configurable? FR-ADM-01 does not list them.
-5. Automatic PII detection in attachments (beyond manual redaction) — not required by NFR-08; deferred.
-6. Upload size limit (25 MB) and allowed types — confirm with product.
-7. Blob storage region for data residency (NFR-08, later phase) — storage key layout allows per-region buckets.
-8. Should the top-level "Context" nav entry in `areas.tsx` be removed in favour of the incident tab (§8)?
+3. Resolved (decision F1): recent changes cover affected services only; a direct-upstream toggle may come later (§3.5).
+4. Resolved (decision F2): 24 h window and 12-month lookback are fixed defaults with UI filters, not org settings (§3.5, §4.5, §8).
+5. Resolved (decision F3): manual redaction only; automatic PII detection deferred to a later phase (§3.6).
+6. Resolved (decision F4): 25 MB per file; images, plain text/logs, PDF, CSV, JSON (§3.3, §4.3).
+7. Resolved (decision F5): blobs in the app's region in MVP; per-region buckets when data residency arrives (§4.3).
+8. Resolved (decision F6): no top-level "Context" nav item; context is a tab on the incident page (§8).
 9. Resolved: resolution combines context's confirmed hypotheses and last current state with the PIR summary returned by `PastIncidentSource` (pir).

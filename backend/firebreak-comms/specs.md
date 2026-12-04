@@ -169,6 +169,10 @@ interface StatusUpdateService {
 record ComposeUpdate(UpdateAudience audience, String body, Optional<TemplateId> templateId,
                      Optional<Instant> nextUpdateAt, UpdateSource source, boolean aiAssisted) {}
 
+interface CommsBulkQuery {                                                // v1, decision H4: reporting rebuild job; system callers only
+  Page<IncidentCommsSummary> page(OrgId org, Cursor cursor, int size);     // per incident: first internal update, cadenceApplies, overdue count
+}
+
 interface TemplateService {                                                // statuspage uses find/render with EXTERNAL_CUSTOMER
   Optional<TemplateView> find(OrgId org, Optional<IncidentTypeId> type, TemplateState s, TemplateAudience a);
   List<TemplateView> list(OrgId org, TemplateFilter f);

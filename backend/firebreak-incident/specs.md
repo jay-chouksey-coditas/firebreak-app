@@ -217,14 +217,15 @@ Seeded: Outage, Security (restricted), Data loss, Degraded performance (FR-DEC-0
 | active | `MITIGATED` | `canEdit` | Sets `mitigatedAt` if null |
 | active | `RESOLVED` | `canEdit` | Sets `resolvedAt`; sets `mitigatedAt = resolvedAt` if null. Optional `falseAlarm = true` = **"Resolved — false alarm"** (decision C3). |
 | `RESOLVED` | `INVESTIGATING`, `IDENTIFIED`, `MITIGATED` | `canEdit` | **Re-open** (§4). Reason required. Clears `resolvedAt` (and `mitigatedAt` unless target is `MITIGATED`) and `falseAlarm`; `reopenCount++`. Earlier values stay in timeline/audit. |
+| `POST_INCIDENT_REVIEW` | `INVESTIGATING` | `canEdit` | **Re-open during review** (decision L1). Reason required. Same clearing rules as re-open from `RESOLVED`; `reopenCount++`. The draft PIR is kept; `pir` shows a "Refresh from timeline" prompt. |
 | `RESOLVED` | `POST_INCIDENT_REVIEW` | `pir` module (via api) | PIR started |
 | `POST_INCIDENT_REVIEW` | `CLOSED` | `pir` module (via api) | PIR published (§4 "Closed = PIR published"); sets `closedAt` |
 | `RESOLVED` | `CLOSED` | `canEdit` | **Close without PIR** (decision C5). Allowed only when no PIR is required: the current severity has `pirRequired = false`, or the incident is a false alarm. Sets `closedAt`, `closedWithoutPir = true`. |
 | anything else | — | — | Rejected, `ConflictException` (409) |
 
-`POST_INCIDENT_REVIEW` and `CLOSED` cannot be requested through the REST transition endpoint. `pir` calls `startReview` / `close`; people close a no-PIR incident through the separate "Close without PIR" call.
+`POST_INCIDENT_REVIEW` and `CLOSED` cannot be requested through the REST transition endpoint. `pir` calls `startReview` / `close`; users close a no-PIR incident through the separate "Close without PIR" call.
 
-**PIR rule (decision C5).** An incident is *PIR-required* when its current severity has `pirRequired = true` and it is not a false alarm. A PIR-required incident reaches `CLOSED` only through `pir` (PIR published). A non-required incident can be closed without a PIR, or a team can still start a PIR for it; once it is in `POST_INCIDENT_REVIEW`, only `pir` closes it. *Design decision:* a false alarm never requires a PIR — rationale: nothing went wrong to review; this case was not covered by the decision list.
+**PIR rule (decision C5).** An incident is *PIR-required* when its current severity has `pirRequired = true` and it is not a false alarm. A PIR-required incident reaches `CLOSED` only through `pir` (PIR published). A non-required incident can be closed without a PIR, or a team can still start a PIR for it; once it is in `POST_INCIDENT_REVIEW`, only `pir` closes it. Decision L4: a false alarm never requires a PIR, whatever its severity — nothing went wrong to review.
 
 **False alarm (decision C3).** §4 allows `DECLINED` only from `DETECTED`, so a declared incident is never declined. Instead it is resolved with the false-alarm flag. The flag is sent on `IncidentStateChanged`; `reporting` leaves these incidents out of MTTx and counts them on their own.
 
@@ -242,17 +243,19 @@ Actor and org come from `RequestContext` (common). All methods enforce `Incident
 | Service | Methods (brief) |
 |---------|-----------------|
 | `IncidentDeclarationService` | `IncidentView declare(DeclareIncident cmd)` — `cmd`: `title, severityId, typeId?, affectedServiceIds?, visibility?, detectedAt?, impactSummary?, declaredBy, source`<br>`List<DuplicateCandidate> findSimilarOpen(String title, Set<ServiceId> services)` (v1) |
-| `IncidentLifecycleService` | `IncidentView transition(IncidentId id, IncidentState to, String reason, long version)`<br>`IncidentView changeSeverity(IncidentId, SeverityId, String reason, long version)`<br>`IncidentView updateDetails(IncidentId, String title, IncidentTypeId typeId, long version)`<br>`IncidentView setAffectedServices(IncidentId, Set<ServiceId>, long version)`<br>`IncidentView setVisibility(IncidentId, Visibility, long version)`<br>`IncidentView correctTimestamps(IncidentId, KeyTimestamps, long version)`<br>`IncidentView startReview(IncidentId)` — `RESOLVED → POST_INCIDENT_REVIEW`; called by `pir` on PIR generation<br>`IncidentView close(IncidentId)` — `POST_INCIDENT_REVIEW → CLOSED`, sets `closedAt`; called by `pir` on publish. *Rationale:* explicit pir-only entry points, since `transition` rejects these two targets. |
+| `IncidentLifecycleService` | `IncidentView transition(IncidentId id, IncidentState to, String reason, boolean falseAlarm, long version)` — `falseAlarm` only valid with `to = RESOLVED` (decision C3)<br>`IncidentView closeWithoutPir(IncidentId, String note?, long version)` — `RESOLVED → CLOSED` when no PIR is required (decision C5); 409 otherwise<br>`boolean isPirRequired(IncidentId)` — used by `pir` to decide whether to create a PIR automatically (decision C5)<br>`IncidentView changeSeverity(IncidentId, SeverityId, String reason, long version)`<br>`IncidentView updateDetails(IncidentId, String title, IncidentTypeId typeId, long version)`<br>`IncidentView setAffectedServices(IncidentId, Set<ServiceId>, long version)`<br>`IncidentView setVisibility(IncidentId, Visibility, long version)`<br>`IncidentView correctTimestamps(IncidentId, KeyTimestamps, long version)`<br>`IncidentView startReview(IncidentId)` — `RESOLVED → POST_INCIDENT_REVIEW`; called by `pir` on PIR generation<br>`IncidentView close(IncidentId)` — `POST_INCIDENT_REVIEW → CLOSED`, sets `closedAt`; called by `pir` on publish. *Rationale:* explicit pir-only entry points, since `transition` rejects these two targets. |
 | `IncidentLinkService` | `void setLink(IncidentId, LinkKind, URI url, String label)`; `void removeLink(IncidentId, LinkKind)` — called by `integrations` for the Slack channel and video bridge (FR-DEC-04); links are returned in `IncidentView` |
 | `IncidentQueryService` | `IncidentView get(IncidentId)`; `Optional<IncidentView> findByNumber(long)`; `Page<IncidentSummary> list(IncidentFilter, PageRequest)` — filter by state, severity, type, service, text; restricted ones only for members |
 | `IncidentAccess` | `boolean canView(IncidentId, UserId)`; `boolean canEdit(IncidentId, UserId)`; `void requireView(IncidentId)`; `void requireEdit(IncidentId)` |
-| `IncidentMembershipService` | `void addMember(IncidentId, UserId, MemberSource)`; `void removeMember(IncidentId, UserId)`; `List<IncidentMemberView> members(IncidentId)` |
-| `TriageService` | `AlertView ingest(IngestAlert cmd)` (called by `integrations`)<br>`Page<TriageItemView> listOpen(PageRequest)`<br>`IncidentView promote(IncidentId triageId, SeverityId, String title?, IncidentTypeId?, Visibility?)`<br>`void merge(IncidentId triageId, IncidentId targetId)`<br>`void dismiss(IncidentId triageId, DeclineReason, String note)` |
+| `IncidentMembershipService` | `void addMember(IncidentId, UserId, MemberSource)`; `void removeMember(IncidentId, UserId)`; `List<IncidentMemberView> members(IncidentId)`<br>`IncidentMemberView breakGlassJoin(long incidentNumber, String reason)` — Admin only, restricted incidents only (decision B6) |
+| `TriageService` | `AlertView ingest(IngestAlert cmd)` (called by `integrations`)<br>`TriageItemView report(ReportProblem cmd)` — `cmd`: `title, text?, affectedServiceIds?, detectedAt?, reportedBy`; web and API (decision C2)<br>`Page<TriageItemView> listOpen(PageRequest)` — each item has `triageOrigin`, `allAlertsResolved` (C1) and `suggestedSeverityId?` (C4)<br>`IncidentView promote(IncidentId triageId, SeverityId, String title?, IncidentTypeId?, Visibility?, Set<ServiceId> affectedServiceIds?)` — services picked by the responder when none matched (D4)<br>`void merge(IncidentId triageId, IncidentId targetId)`<br>`void dismiss(IncidentId triageId, DeclineReason, String note)` |
 | `AlertQueryService` | `List<AlertView> alertsFor(IncidentId)` (used by `context` for FR-CTX-03) |
-| `SeverityService` | `List<SeverityView> list(boolean includeArchived)`; `create`, `update`, `archive`, `reorder(List<SeverityId>)` — writes Admin only |
+| `IncidentBulkQuery` (v1) | `BulkPage<IncidentBulkView> page(OrgId org, String cursor, int size)` — read-only, all incidents of the org (incl. restricted, with their `visibility`) in a stable order, for `reporting`'s rebuild job (decision H4). System callers only; not exposed over REST. |
+| `SeverityService` | `List<SeverityView> list(boolean includeArchived)`; `create`, `update` (incl. `pirRequired`, C5), `archive`, `reorder(List<SeverityId>)` — writes Admin only |
+| `AlertSeverityMappingService` | `AlertSeverityMapping get()`; `AlertSeverityMapping update(AlertSeverityMapping)` — writes Admin only (decision C4) |
 | `IncidentTypeService` | `List<IncidentTypeView> list(boolean includeArchived)`; `create`, `update`, `archive` — writes Admin only |
 
-Value types in `api`: `SeverityId`, `IncidentTypeId`, `AlertId`, `IncidentState`, `Visibility`, `DeclineReason`, `DeclarationSource`, `MemberSource`, `AlertSource`, `KeyTimestamps`, `LinkKind`, and the `*View` records.
+Value types in `api`: `SeverityId`, `IncidentTypeId`, `AlertId`, `IncidentState`, `Visibility`, `DeclineReason`, `DeclarationSource`, `TriageOrigin`, `MemberSource`, `AlertSource`, `KeyTimestamps`, `LinkKind`, and the `*View` records.
 
 **SPIs declared:** none. Inbound alerts and Slack commands come in through `integrations` calling the services above (common §3.4).
 **SPIs implemented:** `admin.api.spi.AuditVisibilityFilter` (in `incident.internal`) — hides audit entries about restricted incidents from admins who are not members (NFR-08).
@@ -266,18 +269,18 @@ All incident events implement `IncidentEvent` (`orgId, incidentId, actor, occurr
 | Event | Extra fields | Push | Main consumers |
 |-------|--------------|------|----------------|
 | `IncidentDeclared` | `number, title, severityId, severityRank, typeId, visibility, affectedServiceIds, declaredBy (UserId), source, alertIds, impactSummary?, detectedAt, declaredAt` | yes | `integrations` (Slack channel — private if `RESTRICTED`, video link), `people` (declarer as IC, FR-PPL-02; page on-call for services, FR-DEC-04; type default roles), `context` (store `impactSummary`, affected-services view), `actions`/`comms` (type defaults, cadence), `timeline`, `statuspage` (suggest state, FR-COM-04a) |
-| `TriageItemCreated` | `title, alertId, source, serviceIds, detectedAt` | yes | web triage inbox, `timeline` |
+| `TriageItemCreated` | `title, triageOrigin, alertId?, source?, reportedBy?, serviceIds, detectedAt` | yes | web triage inbox, `timeline`. `alertId`/`source` set for alerts; `reportedBy` for reports (C2). |
 | `TriageItemDeclined` | `reason, mergedIntoId?, movedAlertIds` | yes | `timeline`, `context` (alerts now on target) |
-| `IncidentStateChanged` | `from, to, reason, reopened (bool), severityId, visibility` | yes | `comms` (templates, cadence stop on resolve), `statuspage`, `people`, `context`, `actions`, `integrations` (topic, pinned message, webhooks), `timeline`, `pir` (create PIR on `RESOLVED`), `reporting` |
+| `IncidentStateChanged` | `from, to, reason, reopened (bool), severityId, visibility, falseAlarm (bool, C3), pirRequired (bool, C5), closedWithoutPir (bool, C5)` | yes | `comms` (templates, cadence stop on resolve), `statuspage`, `people`, `context`, `actions`, `integrations` (topic, pinned message, webhooks), `timeline`, `pir` (create PIR on `RESOLVED` when `pirRequired`), `reporting` (false alarms left out of MTTx, counted separately) |
 | `IncidentSeverityChanged` | `fromSeverityId, toSeverityId, fromRank, toRank, reason` | yes | `comms` (cadence), `statuspage`, `actions` (severity checklists), `timeline` |
 | `IncidentDetailsUpdated` | `title, typeId` (new values) | yes | `integrations` (channel topic), `actions` (type checklists), `pir` (archive), `timeline` |
-| `AffectedServicesChanged` | `added, removed, current` | yes | web UI via push (people panel offers paging of new services, people Q6), `context`, `statuspage`, `pir`, `reporting`, `timeline` |
-| `IncidentVisibilityChanged` | `from, to` | yes | `integrations` (make channel private), `comms` (stop company-wide posts), `timeline` |
-| `IncidentMemberAdded` / `IncidentMemberRemoved` | `userId, source` | yes | `integrations` (invite to private channel), `timeline` |
+| `AffectedServicesChanged` | `added, removed, current` | yes | web UI via push (people panel suggests one-click paging of new services; no auto-page, decision C6), `context`, `statuspage`, `pir`, `reporting`, `timeline` |
+| `IncidentVisibilityChanged` | `from, to` | yes | `integrations` (make channel private; on `RESTRICTED → STANDARD` the channel stays private, B7), `comms` (stop company-wide posts), `timeline` |
+| `IncidentMemberAdded` / `IncidentMemberRemoved` | `userId, source, reason?` (`reason` set for `BREAK_GLASS`, B6) | yes | `integrations` (invite to private channel; for `BREAK_GLASS`, post a notice to current members), `timeline` |
 | `AlertsLinked` | `alertIds` | yes | `context`, `timeline` |
 | `AlertStateChanged` | `alertId, state, sourceUrl, lastSeenAt` | yes | `context` (FR-CTX-03), `timeline` (FR-DOC-01 "alert event") |
 | `KeyTimestampsCorrected` | `field, oldValue, newValue` | no | `timeline` (recompute TTx and republish `KeyTimestampsUpdated`; `reporting` reads it from there) |
-| `SeverityDefinitionsChanged` | `severityId, change (CREATED/UPDATED/ARCHIVED/REORDERED)` | no | `comms` (cadence per severity), `actions` |
+| `SeverityDefinitionsChanged` | `severityId, change (CREATED/UPDATED/ARCHIVED/REORDERED)` | no | `comms` (cadence per severity), `actions`, `pir` (`pirRequired`) |
 | `IncidentTypesChanged` | `typeId, change` | no | `people`, `actions`, `comms` (type defaults) |
 
 ---
@@ -286,10 +289,10 @@ All incident events implement `IncidentEvent` (`orgId, incidentId, actor, occurr
 
 | Event | From | Reaction |
 |-------|------|----------|
-| `OrganisationCreated` | `admin.api.events` | Seed SEV1–SEV4 and the four default incident types |
+| `OrganisationCreated` | `admin.api.events` | Seed SEV1–SEV4 (SEV1–2 `pirRequired`), the four default incident types and the default alert severity mapping |
 
 Synchronous api calls this module makes: `admin.api` (user's org role, user exists in org), `catalog.api` (services exist; service names for duplicate matching).
-Calls made **into** this module: `integrations` (Slack/API declare, alert ingest, `IncidentLinkService`), `people` (`addMember` with `PAGED`/`ROLE_ASSIGNED`), `pir` (`startReview` / `close`), and every module (`IncidentAccess`, `IncidentQueryService`).
+Calls made **into** this module: `integrations` (Slack/API declare, alert ingest with services already matched by catalog alert match rules, `IncidentLinkService`), `people` (`addMember` with `PAGED`/`ROLE_ASSIGNED`), `pir` (`startReview` / `close` / `isPirRequired`), and every module (`IncidentAccess`, `IncidentQueryService`).
 
 ---
 
@@ -304,7 +307,8 @@ Base `/api/v1`; JSON; errors as `ApiError` (common §3.6). "Edit" = `IncidentAcc
 | GET | `/incidents/{id}` | View | Incident detail |
 | GET | `/incidents/by-number/{number}` | View | Lookup `INC-n` |
 | PATCH | `/incidents/{id}` | Edit | Title, type |
-| POST | `/incidents/{id}/transitions` | Edit | `{to, reason}` incl. re-open; rejects `POST_INCIDENT_REVIEW`/`CLOSED` |
+| POST | `/incidents/{id}/transitions` | Edit | `{to, reason, falseAlarm?}` incl. re-open; `falseAlarm` only with `to = RESOLVED` (C3); rejects `POST_INCIDENT_REVIEW`/`CLOSED` |
+| POST | `/incidents/{id}/close-without-pir` | Edit | `{note?, version}`; 409 if the incident is PIR-required or not `RESOLVED` (C5) |
 | PUT | `/incidents/{id}/severity` | Edit | `{severityId, reason}` |
 | PUT | `/incidents/{id}/affected-services` | Edit | `{serviceIds}` |
 | PUT | `/incidents/{id}/visibility` | Edit | `{visibility}` |
@@ -312,17 +316,20 @@ Base `/api/v1`; JSON; errors as `ApiError` (common §3.6). "Edit" = `IncidentAcc
 | GET | `/incidents/{id}/members` | View | Member list |
 | POST | `/incidents/{id}/members` | Edit | `{userId}` invite (`INVITED`) |
 | DELETE | `/incidents/{id}/members/{userId}` | Edit | Remove (cannot remove last member of a restricted incident) |
+| POST | `/incidents/by-number/{number}/break-glass` | Admin | `{reason}`; Admin joins a restricted incident as `BREAK_GLASS` member (B6). 404 for non-Admins, unknown numbers and standard incidents |
 | GET | `/incidents/{id}/alerts` | View | Linked alerts (data for `context` panel) |
 | GET | `/incidents/similar?title=&serviceIds=` | Admin/Responder | Duplicate candidates (v1) |
-| GET | `/triage` | Admin/Responder | Open triage items |
+| POST | `/triage` | Viewer+ or API key | **Report a problem** (C2): `{title, text?, serviceIds?, detectedAt?}` → `DETECTED` item, 201 |
+| GET | `/triage` | Admin/Responder | Open triage items, with `triageOrigin`, `allAlertsResolved` (C1), `suggestedSeverityId` (C4) |
 | GET | `/triage/{id}` | Admin/Responder | Triage item with alerts |
-| POST | `/triage/{id}/promote` | Admin/Responder | `{severityId, title?, typeId?, visibility?}` |
+| POST | `/triage/{id}/promote` | Admin/Responder | `{severityId, title?, typeId?, visibility?, serviceIds?}` (`serviceIds` picked by the responder when none matched, D4) |
 | POST | `/triage/{id}/merge` | Admin/Responder + Edit on target | `{targetIncidentId}` |
 | POST | `/triage/{id}/dismiss` | Admin/Responder | `{reason, note?}` |
 | GET | `/severities` | Viewer+ | Active severities with definitions/examples |
 | POST / PUT | `/severities`, `/severities/{id}` | Admin | Create / update |
 | POST | `/severities/{id}/archive` | Admin | Archive |
 | PUT | `/severities/order` | Admin | Reorder ranks |
+| GET / PUT | `/alert-severity-mapping` | Admin/Responder / Admin | Alert label → severity mapping (C4) |
 | GET | `/incident-types` | Viewer+ | Active types |
 | POST / PUT | `/incident-types`, `/incident-types/{id}` | Admin | Create / update |
 | POST | `/incident-types/{id}/archive` | Admin | Archive |
@@ -339,12 +346,14 @@ Replaces the current `IncidentPage` placeholder. Routes registered in `src/areas
 |------------------|-------|-------|
 | `IncidentListPage` | `/incidents` | Active incidents first, then recent; filters; lock icon for restricted; live updates via push |
 | `DeclareIncidentDialog` | opened from anywhere (header button) | Title + severity only required; severity picker shows definition and examples (FR-DEC-03); optional type (pre-fills severity/visibility), services, "Private" toggle, detected time, impact summary. v1: `DuplicatePanel` lists similar open incidents with **Join instead** (FR-DEC-05). Keyboard-only and phone usable (NFR-09, NFR-10). Target: declare in < 30 s (FR-DEC-01). |
-| `IncidentShell` | `/incidents/:id` | Incident page (FR-DEC-04). Owns the header and layout; other features (`people`, `context`, `comms`, `actions`, `timeline`) render their panels inside it |
-| `IncidentHeader` | — | `INC-n`, title (inline edit), `SeverityBadge`, `StatePicker` (allowed next states only, re-open with reason), visibility lock, affected services chips (`ServicePicker` from catalog) |
-| `MembersDialog` | — | Restricted member list, invite/remove |
+| `IncidentShell` | `/incidents/:id` | Incident page (FR-DEC-04). Owns the header and a tab layout: an Overview tab (`/incidents/:incidentId`) plus one tab per incident-scoped area, each with its own nested route: Context (`/incidents/:incidentId/context`), Timeline (`/incidents/:incidentId/timeline`), Actions (`/incidents/:incidentId/actions`), PIR (`/incidents/:incidentId/pir`). Other features (`people`, `context`, `comms`, `actions`, `timeline`, `pir`) render their panels or tabs inside it; incident-scoped areas have no top-level nav item (decision F6) |
+| `IncidentHeader` | — | `INC-n`, title (inline edit), `SeverityBadge`, `StatePicker` (allowed next states only, re-open with reason, "Resolved — false alarm" option, C3), **Close without PIR** button when `RESOLVED` and no PIR is required (C5), visibility lock, affected services chips (`ServicePicker` from catalog). After restricted → standard, a note says the Slack channel stays private (B7) |
+| `MembersDialog` | — | Restricted member list, invite/remove; break-glass members marked (B6) |
+| `BreakGlassDialog` | admin settings area (Admin only) | Enter `INC-n` and a reason; warns that the join is audited and members are told (B6) |
 | `KeyTimestampsCard` | — | Shows detected/declared/mitigated/resolved/closed; correct with reason |
-| `TriageInboxPage` | `/triage` | Open triage items with alert state and source link; **Promote** (severity picker), **Merge** (incident search), **Dismiss** (reason) |
-| `SeveritySettings`, `IncidentTypeSettings` | mounted by the admin settings area | Admin config (FR-ADM-01); components live here, admin area routes to them |
+| `ReportProblemDialog` | opened from the header ("Report a problem"), any user | Title, what you see, optional services and time; creates a triage item (C2) |
+| `TriageInboxPage` | `/triage` | Open triage items with origin (alert / report), alert state and source link; "all alerts resolved" badge with a **Dismiss** hint (C1); **Promote** (severity picker prefilled from the alert severity mapping and marked "suggested", C4; service picker shown and highlighted when the item has no services, D4), **Merge** (incident search), **Dismiss** (reason) |
+| `SeveritySettings`, `IncidentTypeSettings`, `AlertSeverityMappingSettings` | mounted by the admin settings area | Admin config (FR-ADM-01); severity settings include the "needs a PIR" switch (C5); components live here, admin area routes to them |
 | `SeverityBadge`, `StateBadge` | exported via `index.ts` | Reused by other features |
 
 ---
@@ -380,8 +389,8 @@ No dependency on `integrations`, `people`, `comms`, `actions`, `context`, `timel
 
 | Phase | Scope |
 |-------|-------|
-| **MVP** | Declare (web, Slack via `integrations`, API); full lifecycle incl. declined and re-open; severities config with definitions/examples; incident types (name, default severity, default visibility); restricted incidents and members; affected services; Alert entity and triage promote/merge/dismiss for generic webhook, Grafana/Alertmanager, CloudWatch (D10); key timestamps; `IncidentDeclared` payload for FR-DEC-04 |
-| **v1** | Duplicate detection (FR-DEC-05); type defaults for roles/checklists/templates consumed by `people`/`actions`/`comms` (FR-DEC-06); `DATADOG`/`NEW_RELIC` alert sources |
+| **MVP** | Declare (web, Slack via `integrations`, API); full lifecycle incl. declined, re-open, "Resolved — false alarm" (C3) and "Close without PIR" with per-severity `pirRequired` (C5); severities config with definitions/examples; incident types (name, default severity, default visibility); restricted incidents and members, break-glass join (B6), restricted → standard (B7); affected services; Alert entity and triage promote/merge/dismiss for generic webhook, Grafana/Alertmanager, CloudWatch (D10); "Report a problem" (C2); service pick at promotion when nothing matched (D4); "all alerts resolved" badge (C1); key timestamps; `IncidentDeclared` payload for FR-DEC-04 |
+| **v1** | Duplicate detection (FR-DEC-05); type defaults for roles/checklists/templates consumed by `people`/`actions`/`comms` (FR-DEC-06); `DATADOG`/`NEW_RELIC` alert sources; alert severity mapping and severity prefill at promotion (C4); `IncidentBulkQuery` for the reporting rebuild (H4) |
 | **Later** | Events already support Phase 3 "workflows triggered by incident events"; data residency (NFR-08) handled at platform level |
 
 ---
@@ -399,9 +408,15 @@ No dependency on `integrations`, `people`, `comms`, `actions`, `context`, `timel
 - [ ] Every row in §3.6 is allowed for the listed actor, and every other from/to pair returns 409.
 - [ ] Given `INVESTIGATING`, when moved straight to `RESOLVED`, then `mitigatedAt = resolvedAt`.
 - [ ] Given `RESOLVED`, when re-opened to `INVESTIGATING` without a reason, then 400; with a reason, `resolvedAt` is cleared, `reopenCount = 1`, `IncidentStateChanged.reopened = true`.
+- [ ] Given `POST_INCIDENT_REVIEW`, when re-opened to `INVESTIGATING` with a reason, then the state is `INVESTIGATING`, `reopenCount` increments, `IncidentStateChanged.reopened = true`, and the draft PIR is unchanged (L1).
 - [ ] Given `CLOSED`, when PATCHing the title, then 409.
 - [ ] Given two users with the same `version`, when both change state, then the second gets 409.
 - [ ] REST transition to `CLOSED` returns 409; `pir` calling the api from `POST_INCIDENT_REVIEW` sets `closedAt`.
+- [ ] Given an active incident, when resolved with `falseAlarm = true`, then `falseAlarm` is stored and `IncidentStateChanged.falseAlarm = true`; re-opening clears it. `falseAlarm` with any other target returns 400 (C3).
+- [ ] Given a `RESOLVED` SEV3 incident (default `pirRequired = false`), when "Close without PIR" is called, then it is `CLOSED` with `closedAt` and `closedWithoutPir = true` (C5).
+- [ ] Given a `RESOLVED` SEV1 incident that is not a false alarm, when "Close without PIR" is called, then 409; it closes only through `pir` (C5).
+- [ ] Given a `RESOLVED` SEV1 incident resolved as a false alarm, when "Close without PIR" is called, then it closes (C5, C3).
+- [ ] A new org has `pirRequired = true` on SEV1 and SEV2 only, and an Admin can change it per severity (C5).
 
 **Triage**
 - [ ] Given a new firing alert, when ingested, then one `Alert` and one `DETECTED` item with `number = null` exist and `TriageItemCreated` is published.
@@ -410,10 +425,16 @@ No dependency on `integrations`, `people`, `comms`, `actions`, `context`, `timel
 - [ ] Promote sets `DECLARED`, a number, `detectedAt` = earliest alert `firstSeenAt`, and publishes `IncidentDeclared` with `source = ALERT_TRIAGE` and the alert ids.
 - [ ] Merge moves all alerts to the target, sets the item `DECLINED/MERGED` with `mergedIntoId`, and fails with 409 if the target is not active.
 - [ ] Dismiss sets `DECLINED` with the given reason.
+- [ ] Given a triage item whose alerts have all resolved, then it stays `DETECTED` and `GET /triage` returns `allAlertsResolved = true` (C1).
+- [ ] Given a Viewer, when they POST `/triage` with a title, then a `DETECTED` item with `triageOrigin = REPORT`, `reportedBy` = the Viewer and no alerts is created and `TriageItemCreated` is published; promoting it publishes `IncidentDeclared` with `source = REPORT_TRIAGE` (C2).
+- [ ] Given a mapping `critical → SEV1` and an alert with label `severity=critical`, then the triage item's `suggestedSeverityId` is SEV1; promotion still needs the responder to send a severity (C4).
+- [ ] Given a triage item with no services, when promoted with `serviceIds`, then the incident has those services; when promoted without them, it is still declared (D4).
 
 **Access (NFR-08)**
 - [ ] Given a restricted incident, a non-member Admin gets 404 on detail, alerts, members and by-number, and it is absent from list and duplicate results.
 - [ ] Given a Viewer added as `PAGED` member, when they change state, then it succeeds (FR-ADM-06).
+- [ ] Given a restricted incident and a non-member Admin, when they break-glass join with a reason, then they become a `BREAK_GLASS` member, an `AuditEvent` with the reason is written and `IncidentMemberAdded(source = BREAK_GLASS, reason)` is published. Without a reason → 400; a Responder → 404 (B6).
+- [ ] Given a restricted incident, when a member sets it to `STANDARD`, then any org user can view it and `IncidentVisibilityChanged(RESTRICTED → STANDARD)` is published (B7).
 - [ ] Every other module's endpoints returning incident data call `IncidentAccess` (checked by a test per module).
 
 **Config**
@@ -425,6 +446,9 @@ No dependency on `integrations`, `people`, `comms`, `actions`, `context`, `timel
 - [ ] Given `declaredAt = 10:00`, when `mitigatedAt` is corrected to 09:55, then 400 (invariant 4).
 - [ ] When a valid correction is made, then `KeyTimestampsCorrected` and an `AuditEvent` with the old value are published.
 
+**Incident page (F6)**
+- [ ] Opening `/incidents/:incidentId/context` (and `/timeline`, `/actions`) shows the incident page with that tab selected; the main nav has no Context, Timeline or Actions item.
+
 ---
 
 ## 13. Open questions and assumptions
@@ -433,15 +457,15 @@ No dependency on `integrations`, `people`, `comms`, `actions`, `context`, `timel
 
 | # | Question |
 |---|----------|
-| Q1 | §4 says Closed means "PIR published". Must every incident (e.g. SEV4) go through a PIR to close, or may some severities close straight from Resolved? Current spec: PIR always required. |
-| Q2 | Should a triage item auto-decline when all its alerts resolve? Not in requirements; current spec: no, it stays until a human acts. |
-| Q3 | Break-glass access for Admins to restricted incidents (e.g. all members left the company)? Current spec: none. |
-| Q4 | May a restricted incident be made standard again? Slack cannot turn a private channel public. Current spec: allowed, channel stays private. |
-| Q5 | §4/§13 say a Detected item can come from "a report". Should users create triage items manually (not just alerts)? Current spec: alerts only. |
-| Q6 | Who maps alert labels to `ServiceId`? Assumed `integrations` using a mapping it keeps or `catalog` data; `catalog` §8 has no alert-label field. |
-| Q7 | Can a *declared* incident be marked false alarm? §4 allows Declined only from Detected. Current spec: no; responders resolve it instead. |
+| Q1 | Resolved (decision C5): each severity has `pirRequired` (default SEV1–2); others can use "Close without PIR" from `RESOLVED`; PIR-required incidents close only through `pir` (§3.6). |
+| Q2 | Resolved (decision C1): no auto-decline; an "all alerts resolved" badge suggests dismissing (§3.5). |
+| Q3 | Resolved (decision B6): Admins can break-glass join a restricted incident with a reason; audited and members are told (§3.2). |
+| Q4 | Resolved (decision B7): restricted → standard is allowed; the Slack channel stays private and the page shows a note (§3.2). |
+| Q5 | Resolved (decision C2): "Report a problem" from web and API creates a `DETECTED` item (§3.5, §7). |
+| Q6 | Resolved (decision D4): `catalog` stores per-service alert match rules, `integrations` applies them; if none match, the responder picks services at promotion (§3.5). |
+| Q7 | Resolved (decision C3): "Resolved — false alarm" flag on resolve; left out of MTTx, counted separately (§3.6). |
 | Q8 | Resolved (common §3.1): incident records the raw lifecycle timestamps; `people` records first ack (`PageAcknowledged`); `timeline` owns the consolidated view and TTA/TTM/TTR and publishes `KeyTimestampsUpdated`, which `pir` and `reporting` read. |
-| Q9 | Should a promoted alert suggest a severity from the alert's own severity label? Not in requirements; not done. |
+| Q9 | Resolved (decision C4): org mapping of alert label → severity prefills the severity at promotion; a person confirms (§3.3a). |
 
 **Assumptions other modules must honour**
 
@@ -450,7 +474,10 @@ No dependency on `integrations`, `people`, `comms`, `actions`, `context`, `timel
 - `integrations` maps the Slack user to a `UserId` and passes it as `declaredBy`; it creates a **private** channel when `visibility = RESTRICTED` and follows `IncidentVisibilityChanged`/`IncidentMember*`.
 - `comms`, `statuspage`, `reporting` and outbound webhooks respect `visibility`: restricted incidents never go to company-wide channels or the public status page unless a member does it explicitly.
 - `context` stores `impactSummary` from `IncidentDeclared` and uses `AlertQueryService` / `GET /incidents/{id}/alerts` for the linked-alert panel instead of keeping its own alert store.
-- `pir` drives `RESOLVED → POST_INCIDENT_REVIEW → CLOSED` through `IncidentLifecycleService.startReview` / `close`.
+- `pir` drives `RESOLVED → POST_INCIDENT_REVIEW → CLOSED` through `IncidentLifecycleService.startReview` / `close`, and creates a PIR automatically only when `IncidentStateChanged.pirRequired` is true (C5).
+- `integrations` fills `IngestAlert.serviceIds` by applying `catalog`'s alert match rules (D4).
+- `reporting` leaves `falseAlarm` incidents out of MTTx and counts them separately (C3).
+- `integrations` tells current members (private channel post) about a `BREAK_GLASS` join (B6).
 - `integrations` reports the Slack channel and video bridge through `IncidentLinkService`.
 - `people`, `actions`, `comms` store type defaults keyed by `IncidentTypeId` and apply them on `IncidentDeclared`.
-- The incident page shell (`/incidents/:id`) lives in this feature; other features add panels to it.
+- The incident page shell (`/incidents/:id`) lives in this feature; other features add panels or tabs to it (F6).

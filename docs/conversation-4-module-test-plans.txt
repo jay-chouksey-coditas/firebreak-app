@@ -1,0 +1,144 @@
+FIREBREAK — PROJECT CONVERSATION LOG #4: MODULE TEST PLANS
+==========================================================
+Date: 2026-12-03 to 2026-12-04
+Participants: User, Claude (AI assistant, Claude Code), 13 helper agents
+Related files: ../requirement.md
+               conversation.txt (log #1: writing the requirements)
+               conversation-2-module-scaffold.txt (log #2)
+               conversation-3-module-specs.txt (log #3)
+               ../backend/firebreak-*/specs.md  (input)
+               ../backend/firebreak-*/test.md   (output, one per module)
+
+This is a record of the conversation that produced a test plan for every
+backend module. User messages are quoted as written; assistant turns are
+summarised with the actions taken.
+
+
+------------------------------------------------------------------------------
+TURN 1 — USER
+------------------------------------------------------------------------------
+refer C:\Users\jay.chouksey_coditas\firebreak\requirement.md file and all the
+specs.md file in each module based on it write test.md file in each module
+where include all positive negative and edge cases
+
+------------------------------------------------------------------------------
+TURN 1 — ASSISTANT
+------------------------------------------------------------------------------
+Actions:
+- Listed the project: requirement.md (26 KB) and 14 module specs.md files
+  (about 500 KB in total, from 8 KB for app to 64 KB for integrations).
+- Read requirement.md and firebreak-app/specs.md in full, plus the incident
+  spec outline, the common spec's contract and dependency sections, the
+  README, and docs/open-questions.md (for decision IDs).
+- Wrote firebreak-app/test.md myself (small spec).
+- Because the specs are large, started one helper agent per remaining module
+  (13 agents, in parallel, in the background). Each got the same brief:
+  read that module's specs.md, requirement.md and the common spec; change no
+  existing file; write test.md with exactly these sections:
+    1. Scope and approach (levels, ID scheme TC-<MODULE>-<AREA>-NNN, fixtures)
+    2. Test cases by functional area, each with Positive / Negative / Edge
+       tables (ID, title, preconditions, steps, expected result, level, ref)
+    3. Event contract tests
+    4. Non-functional tests
+    5. Acceptance-criteria traceability
+    6. Requirement traceability
+    7. Gaps, ambiguities and assumptions
+  Where a spec is silent, agents were told to mark the test "Assumption:" and
+  list the point under gaps instead of inventing behaviour.
+
+
+------------------------------------------------------------------------------
+TURN 2 — ASSISTANT (progress)
+------------------------------------------------------------------------------
+- firebreak-common finished first (246 cases, 6 of 6 acceptance criteria).
+- Most of the other agents stopped part-way: the API 5-hour usage limit was
+  reached. Files were partial; catalog, comms, people and statuspage had
+  none yet.
+
+
+------------------------------------------------------------------------------
+TURN 3 — USER
+------------------------------------------------------------------------------
+continue
+
+------------------------------------------------------------------------------
+TURN 3 — ASSISTANT
+------------------------------------------------------------------------------
+Actions:
+- Checked every file (case counts, whether sections 5 and 7 existed).
+- After the limit reset, resumed all 12 unfinished agents with a message to
+  finish their files. (One call had a typo in the agent id and sent nothing;
+  re-sent correctly.)
+- As each agent reported back, checked its file: section headings present,
+  case count, no duplicate test IDs. Also relayed each agent's notable
+  findings.
+- Final check across all 14 files: every one has sections 5 and 7 and no
+  duplicate IDs. Nothing was run (the modules have no implementation) and
+  nothing was read through in full.
+
+
+------------------------------------------------------------------------------
+RESULT
+------------------------------------------------------------------------------
+Module          Test cases   Acceptance criteria covered
+admin                  507   30 of 30
+incident               549   38 of 38
+integrations           599   42 of 42
+pir                    479   28 of 28
+statuspage             477   27 of 27
+actions                464   27 of 27
+context                431   21 of 21
+catalog                435   26 of 26
+comms                  403   26 of 26
+timeline               396   20 of 20
+people                 394   22 of 22
+reporting              388   25 of 25
+common                 246    6 of 6
+app                    127   11 of 11
+
+Notes:
+- Most modules came out at 400-600 cases, more than the 100-250 first
+  suggested.
+- A few areas (comms BLK/UI, integrations 2.19-2.30, the app's UI areas) use
+  one combined table instead of separate positive/negative/edge tables.
+- Tests that depend on something the spec does not say are marked
+  "Assumption:" and point to an entry in that file's gaps section.
+
+
+------------------------------------------------------------------------------
+SPEC PROBLEMS FOUND WHILE WRITING THE TESTS
+------------------------------------------------------------------------------
+Each is listed in the gaps section of the module's test.md. Worth settling in
+the specs before building.
+
+Conflicts between statements
+- pir: restricted external export returns 403 in section 3.9 but 404 in
+  acceptance criterion 24.
+- actions: follow-up priority "defaults to MEDIUM" vs acceptance criterion 4
+  (400 when missing).
+- actions: a Viewer gets 403 on any write (AC8) vs seatless paged users, who
+  may be Viewers, being allowed to act.
+- catalog vs incident: validation errors map to 422 in one and 400 in the
+  other; common/app name no status.
+- reporting: AC23 (rebuild gives the same numbers) can fail because rebuild
+  falls back to a service's current owning team.
+- context: change source status TIMED_OUT in the data model vs "shows as
+  FAILED" in AC15.
+- people: decision IDs D1-D3 mean different things in requirement.md and
+  docs/open-questions.md; integrations has the same clash for D3/D4.
+- common: README rules ("root package holds only package-info", "depend only
+  on common") conflict with DomainEvent in the root package and with the
+  dependency matrix in common section 3.2.
+
+Rules that may not work as written
+- incident: a member has one `source`; if an invited Viewer is later paged
+  it is unclear whether it becomes PAGED, so FR-ADM-06 (billing never blocks
+  a response) could fail for them.
+- incident: break-glass is meant for "all members left" but removing the last
+  member of a restricted incident is blocked.
+- timeline: the audit record written when evidence is created holds the label
+  and URL, so history still shows values after redaction.
+- admin: email is unique per org but login takes only an email, so the same
+  email in two orgs is ambiguous.
+- statuspage / comms: no idempotency on publish; confirm-token reuse and
+  email normalisation are undefined.

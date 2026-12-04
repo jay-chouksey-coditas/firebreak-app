@@ -15,19 +15,23 @@ This module is the only place Firebreak talks to third-party systems. Feature mo
 | Area | What this module does |
 |------|-----------------------|
 | Connections | Connect / disconnect connectors per org, store config and encrypted credentials (NFR-06), health per connector, degraded-mode behaviour (NFR-02). |
-| Chat | Slack (MVP), Microsoft Teams (v1): slash commands, incident channel, pinned "Current State" message, pin-to-timeline, posting internal updates. |
+| Chat | Slack (MVP), Microsoft Teams (v1): slash commands, incident channel, pinned "Current State" message, pin-to-timeline, posting internal updates (`/incident update`, v1), channel archiving after Closed. |
 | Alert sources | Receive alert webhooks, verify, normalise, fingerprint, firing/resolved, hand to `incident` api. |
-| On-call tools | PagerDuty, Opsgenie, Grafana OnCall: read who is on call, trigger escalations, receive acknowledgements (D2). |
-| Direct paging delivery | Push, SMS, voice, Slack DM to a named person; NFR-04 latency; SMS/voice fallback (NFR-02). |
+| On-call tools | PagerDuty, Opsgenie, Grafana OnCall: read who is on call, trigger escalations, receive acknowledgements (D2); check catalog on-call references (v1). |
+| Alert → service | Apply catalog's per-service alert match rules to inbound alerts (decision D4). |
+| Direct paging delivery | Browser web push, SMS, voice, Slack DM to a named person; NFR-04 latency; SMS/voice fallback (NFR-02); web-push registrations. |
+| Unknown people | Slack users or on-call people with no Firebreak account get a provisional Viewer account through `admin.api` (decision A7, §3.5). |
 | Email delivery | Internal update emails (comms), status page subscriber emails incl. double opt-in (statuspage). |
 | Video | Create a Zoom / Google Meet bridge when an incident is declared (FR-DEC-04). |
-| Issue trackers | Two-way sync of follow-up actions with Jira (MVP), Linear / GitHub Issues (v1). |
+| Issue trackers | Two-way sync of follow-up actions with Jira Cloud (MVP), Linear / GitHub Issues (v1); create an issue or link an existing one by key. |
 | Change sources | GitHub, GitLab, ArgoCD, Jenkins, LaunchDarkly change events (v1). |
 | Docs exports | Confluence, Google Docs, Notion (v1). |
 | Outbound webhooks | Signed webhooks on incident events to customer URLs (§6, MVP). |
 | Status page publishing | Upload static status page files to object storage/CDN and bind subdomains/custom domains (`statuspage` SPIs `StaticSiteStore`, `SiteHosting`, NFR-08a). |
 | AI providers (Later) | LLM-backed summaries and drafts behind context, comms and pir SPIs (FR-CTX-09, FR-COM-09, FR-DOC-09). |
 | Admin notices | Email digests and warnings to org admins (`admin` SPI `AdminNotifier`). |
+| Auth emails | Invites, password resets and one-time sign-in links (`admin` SPI `AuthEmailSender`, decisions A7, B1). |
+| Billing | Talk to the billing provider for checkout, seat and plan changes (`admin` SPI `BillingProvider`); pass its webhooks to `admin.api.SubscriptionSync` (decision A1). |
 
 **Out of scope**
 
@@ -42,6 +46,10 @@ This module is the only place Firebreak talks to third-party systems. Feature mo
 | Rendering status page HTML, subscriber records | `statuspage` |
 | Message content, templates, cadence | `comms` |
 | Any on-call scheduling (D2, §2.2) | not built |
+| Alert match rules (storing and editing them) | `catalog` |
+| User phone numbers and other contact methods | `admin` (decision I3) |
+| Native mobile app for push | not built (decision I2) |
+| Jira Data Center / Server | not supported (decision I4) |
 | Monitoring of customer systems (§2.2) | not built |
 
 ---
@@ -69,7 +77,7 @@ This module is the only place Firebreak talks to third-party systems. Feature mo
 | FR-CTX-02 | Pinned "Current State" in incident channel | M | MVP | Pinned message sync |
 | FR-CTX-03 | Linked alerts with state and source link | M | MVP | Normalised firing/resolved + source URL |
 | FR-CTX-04 | Recent changes from CI/CD and flag tools | S | v1 | Change source connectors |
-| FR-COM-01 | Internal updates to incident channel, company channel, email | M | MVP | Chat + email delivery |
+| FR-COM-01 | Internal updates to incident channel, company channel, email | M | MVP | Chat + email delivery; `/incident update` from Slack (v1, decision E4) |
 | FR-COM-04b | Status page email subscribers, double opt-in, one-click unsubscribe | M | MVP | Email delivery with `List-Unsubscribe` |
 | FR-COM-04e | RSS/webhook/SMS subscribers | S | v1 | Webhook + SMS delivery (RSS is statuspage's) |
 | FR-COM-06 | Stakeholder subscriptions by email/chat/SMS | S | v1 | Delivery channels |
@@ -78,6 +86,7 @@ This module is the only place Firebreak talks to third-party systems. Feature mo
 | FR-DOC-02 | Pin chat messages to timeline (emoji / message action) | M | MVP | Reaction + message shortcut |
 | FR-DOC-08 | Export PIR to Confluence / Google Docs | S | v1 | `PirDocExporter` |
 | FR-ADM-05 | Manage integrations | M | MVP | Connector admin REST + UI |
+| FR-ADM-06 | Paged users take part without a seat | M | MVP | Provisional Viewer for unknown Slack / on-call people (decision A7) |
 | NFR-01, 02, 04, 05, 06, 07, 08, 08a, 12 | See §10 | — | — | — |
 
 ---
@@ -96,14 +105,16 @@ This module is the only place Firebreak talks to third-party systems. Feature mo
 | AWS CloudWatch via SNS | Alerts | In | MVP (D10) | `incident` | — | SNS message signature (cert host must be `*.amazonaws.com`) + topic ARN allow-list |
 | Datadog | Alerts | In | v1 (D10) | `incident` | — | Endpoint token + custom header secret |
 | New Relic | Alerts | In | v1 (D10) | `incident` | — | Endpoint token + custom header secret |
-| PagerDuty | On-call | In + out | MVP (D2) | `people` OnCallProvider | OAuth or REST API key | v3 webhook HMAC (`X-PagerDuty-Signature`) |
-| Opsgenie | On-call | In + out | MVP (D2) | `people` OnCallProvider | API key (+ US/EU region) | Endpoint token + header secret |
-| Grafana OnCall | On-call | In + out | MVP (D2) | `people` OnCallProvider | API token + instance URL | Endpoint token + `Authorization` header |
-| Push / SMS / voice | Direct paging | Out (+ ack in) | MVP | `people` DirectPageChannel (PUSH, SMS, VOICE); SMS also `statuspage` StatusSmsSender (v1), `comms` NotificationSender (SMS) | Firebreak platform provider accounts | Provider request signatures |
-| Email | Email | Out (+ bounce in) | MVP | `comms` NotificationSender, `statuspage` StatusEmailSender, `actions` ActionNotifier (v1), `pir` PirReminderSender (v1), `admin` AdminNotifier (v1) | Firebreak platform provider account | Provider signature on bounce events |
+| PagerDuty | On-call | In + out | MVP (D2) | `people` OnCallProvider; `catalog` OnCallReferenceValidator (v1) | OAuth or REST API key | v3 webhook HMAC (`X-PagerDuty-Signature`) |
+| Opsgenie | On-call | In + out | MVP (D2) | `people` OnCallProvider; `catalog` OnCallReferenceValidator (v1) | API key (+ US/EU region) | Endpoint token + header secret |
+| Grafana OnCall | On-call | In + out | MVP (D2) | `people` OnCallProvider; `catalog` OnCallReferenceValidator (v1) | API token + instance URL | Endpoint token + `Authorization` header |
+| Web push | Direct paging | Out | MVP | `people` DirectPageChannel (PUSH) | Standard Web Push protocol with VAPID keys (Firebreak-owned); browser only, no native app (decision I2) | — |
+| SMS / voice (main + failover vendor) | Direct paging | Out (+ ack in) | MVP | `people` DirectPageChannel (SMS, VOICE); SMS also `statuspage` StatusSmsSender (v1), `comms` NotificationSender (SMS) | Firebreak platform accounts at a main vendor and a second failover vendor (decision I1) | Provider request signatures |
+| Email (transactional provider) | Email | Out (+ bounce in) | MVP | `comms` NotificationSender, `statuspage` StatusEmailSender, `actions` ActionNotifier (v1), `pir` PirReminderSender (v1), `admin` AdminNotifier (v1), `admin` AuthEmailSender | Firebreak platform account at a transactional email provider (decision I1) | Provider signature on bounce events |
+| Billing provider (e.g. Stripe Billing) | Billing | Out + in | MVP (decision A1) | `admin` BillingProvider; webhooks → `admin.api.SubscriptionSync` | Firebreak platform API key | Provider webhook signature |
 | Zoom | Video | Out | MVP | event-driven (`IncidentDeclared`) | OAuth | — |
 | Google Meet | Video | Out | MVP | event-driven (`IncidentDeclared`) | Google OAuth | — |
-| Jira Cloud | Issues | In + out | MVP (D5) | `actions` IssueTracker | Atlassian OAuth 2.0 (3LO) | Webhook secret (HMAC) |
+| Jira Cloud (Cloud only, decision I4) | Issues | In + out | MVP (D5) | `actions` IssueTracker | Atlassian OAuth 2.0 (3LO) | Webhook secret (HMAC) |
 | Linear | Issues | In + out | v1 | `actions` IssueTracker | OAuth | Webhook HMAC |
 | GitHub Issues | Issues | In + out | v1 | `actions` IssueTracker | GitHub App | `X-Hub-Signature-256` |
 | GitHub | Changes | In | v1 | `context` ChangeSource | GitHub App (shared with Issues) | `X-Hub-Signature-256` |
@@ -115,24 +126,28 @@ This module is the only place Firebreak talks to third-party systems. Feature mo
 | Google Docs | Docs | Out | v1 | `pir` PirDocExporter | Google OAuth | — |
 | Notion | Docs | Out | v1 | `pir` PirDocExporter (`DocTarget.NOTION`) | Notion OAuth | — |
 | Outbound webhooks | Webhooks | Out | MVP (§6) | consumes incident/comms/actions events; also `statuspage` StatusWebhookSender (v1) | — (Firebreak signs) | — |
-| Status page CDN | Hosting | Out | MVP (NFR-08a) | `statuspage` StaticSiteStore, SiteHosting |
+| Status page CDN | Hosting | Out | MVP (NFR-08a) | `statuspage` StaticSiteStore, SiteHosting; v1: sign-up edge function + durable queue behind `statuspage` SignupQueue (decision E6, with app infrastructure) |
 | LLM provider | AI | Out | Later | `context` SummaryGenerator, `comms` UpdateDraftAssistant, `pir` PirNarrativeDrafter | Platform or org API key | — | Platform cloud credentials | — |
 
 - **Design decision:** paging (push/SMS/voice), email and CDN use Firebreak-owned platform accounts, not per-org connections. Rationale: paging must work for every org with zero setup and is the NFR-02 fallback path.
-- **Design decision:** one connector of each MVP type is allowed per org (e.g. one Slack workspace, one Jira site). Rationale: keeps routing simple; revisit if customers need more (Open questions).
+- **Delivery vendors (decision I1):** one main SMS/voice vendor plus a second SMS/voice vendor for failover (NFR-02, NFR-04), one transactional email provider, and standard browser web push. The vendor names are picked by price and region cover; the code reaches each vendor through an internal adapter so the pick can change without touching owner SPIs.
+- **Plans (decision A8):** every connector in this table is available on every plan, Free and Paid. No connector is gated by plan.
+- **Number of connections (decision I6):** one Slack workspace and one Jira site per org in MVP (one active connection per connector type). From v1 an org may connect several Slack workspaces and several Jira sites; see §3.2 `Connection.isDefault`.
+- **Jira (decision I4):** Jira Cloud only. Jira Data Center / Server is not supported, because a SaaS product cannot easily reach a server behind a customer firewall.
 
 ### 3.2 Entities
 
 | Entity | Key attributes | Invariants |
 |--------|----------------|------------|
-| `Connection` | id, orgId, connectorType, category, displayName, status, settings (JSON, non-secret, schema per type), externalAccountId (Slack team id, Jira cloud id, …), grantedScopes, credentialRefId, createdBy, createdAt, lastHealthyAt, lastError | One active `Connection` per (orgId, connectorType) in MVP. A Slack team id / Jira cloud id maps to exactly one org. |
+| `Connection` | id, orgId, connectorType, category, displayName, status, settings (JSON, non-secret, schema per type), externalAccountId (Slack team id, Jira cloud id, …), isDefault (v1), grantedScopes, credentialRefId, createdBy, createdAt, lastHealthyAt, lastError | MVP: one active `Connection` per (orgId, connectorType). v1 (decision I6): several active Slack and Jira connections per org; exactly one per type is `isDefault`. New incident channels go to the default Slack workspace; a Jira issue goes to the site of the project chosen for the follow-up's team (else the default site). A Slack team id / Jira cloud id maps to exactly one org. |
 | `CredentialRef` | id, connectionId, kind (OAUTH_TOKEN, REFRESH_TOKEN, API_KEY, WEBHOOK_SECRET), ciphertext, wrappedDataKey, kmsKeyId, expiresAt, rotatedAt | Envelope-encrypted with a per-org data key from managed KMS (NFR-06). Never returned by any API or log. Deleted on disconnect. |
 | `InboundEndpoint` | id, orgId, connectionId, kind (ALERTS, ONCALL, ISSUES, CHANGES), publicToken (≥ 32 random bytes, URL-safe), verificationMethod, secretRefId, enabled, lastReceivedAt | Token is unguessable, unique, rotatable. Disabled endpoints answer 404. |
-| `InboundDelivery` | id, endpointId, receivedAt, dedupKey, verified, outcome (ACCEPTED, DUPLICATE, REJECTED_SIGNATURE, INVALID_PAYLOAD, FAILED), error, payloadExcerpt (≤ 64 KB) | Kept 30 days for debugging. Dedup keys kept 24 h. |
-| `ExternalIdentity` | orgId, connectionId, externalUserId, userId, matchedBy (EMAIL, MANUAL), matchedAt | One Firebreak user per external user per connection. |
-| `IncidentResource` | id, orgId, incidentId, connectionId, kind (CHAT_CHANNEL, PINNED_MESSAGE, VIDEO_BRIDGE), externalId, url, status (PENDING, CREATED, FAILED), attempts, lastError | At most one of each kind per incident. Creation is idempotent on (incidentId, kind). |
+| `InboundDelivery` | id, endpointId, receivedAt, dedupKey, verified, outcome (ACCEPTED, DUPLICATE, REJECTED_SIGNATURE, INVALID_PAYLOAD, FAILED), error, payloadExcerpt (≤ 64 KB) | Raw payloads are kept **30 days, fixed** (decision I8), then deleted by a daily job. They are operational data, not incident records, so the org's retention policy (NFR-11, `RetentionPolicyChanged`) does not change this. Alert data handed to `incident` follows `incident`'s retention. Dedup keys kept 24 h. |
+| `ExternalIdentity` | orgId, connectionId, externalUserId, userId, matchedBy (EMAIL, MANUAL, PROVISIONED), matchedAt | One Firebreak user per external user per connection. `PROVISIONED` = a provisional Viewer was created for this person (decision A7, §3.5). |
+| `PushSubscription` | id, orgId, userId, endpoint (push service URL), p256dh and auth keys (encrypted), userAgent, createdAt, lastSuccessAt | Browser web-push registration (decisions I2, I3). Many per user (one per browser). Deleted when the push service answers 404/410, when the user removes it, or on `UserDeactivated`. Phone numbers are **not** stored here; they are User contact methods in `admin`. |
+| `IncidentResource` | id, orgId, incidentId, connectionId, kind (CHAT_CHANNEL, PINNED_MESSAGE, VIDEO_BRIDGE), externalId, url, status (PENDING, CREATED, FAILED, ARCHIVED), private (bool), archiveAt?, attempts, lastError | At most one of each kind per incident. Creation is idempotent on (incidentId, kind). `archiveAt` is set for CHAT_CHANNEL when the incident is Closed (§3.6). |
 | `SyncLink` | id, orgId, connectionId, localType (FOLLOW_UP_ACTION, PIR_EXPORT, ESCALATION), localId, externalId, externalUrl, lastPushedVersion, lastRemoteVersion, lastSyncedAt, status (PENDING, LINKED, ERROR, UNLINKED) | One link per (localType, localId, connectionId). |
-| `DeliveryJob` | id, orgId, connectionId?, kind (PAGE_PUSH, PAGE_SMS, PAGE_VOICE, PAGE_CHAT, CHAT_POST, CHAT_PIN_UPDATE, EMAIL, ISSUE_SYNC, DOC_EXPORT, WEBHOOK, CDN_PUBLISH, INCIDENT_RESOURCE), priority (PAGE = highest), idempotencyKey, payload, status (QUEUED, IN_FLIGHT, SUCCEEDED, FAILED, DEAD), attempts, nextAttemptAt, lastError | Persisted outbox; unique idempotencyKey; survives restarts. |
+| `DeliveryJob` | id, orgId, connectionId?, kind (PAGE_PUSH, PAGE_SMS, PAGE_VOICE, PAGE_CHAT, CHAT_POST, CHAT_PIN_UPDATE, CHAT_ARCHIVE, EMAIL, ISSUE_SYNC, DOC_EXPORT, WEBHOOK, CDN_PUBLISH, INCIDENT_RESOURCE), priority (PAGE = highest), idempotencyKey, payload, status (QUEUED, IN_FLIGHT, SUCCEEDED, FAILED, DEAD), attempts, nextAttemptAt, lastError | Persisted outbox; unique idempotencyKey; survives restarts. |
 | `OutboundWebhook` | id, orgId, url (HTTPS), eventTypes[], secretRefId, enabled, includeRestricted (default false), consecutiveFailures, createdBy | URL must resolve to a public IP (SSRF guard). |
 | `ConnectorHealth` | connectionId, status, circuitState (CLOSED, OPEN, HALF_OPEN), lastCheckAt, lastSuccessAt, recentErrorRate | Updated by active checks and by real call outcomes. |
 
@@ -165,7 +180,42 @@ Health checks: a cheap authenticated call (e.g. Slack `auth.test`) every 60 s pe
 
 **Fingerprint rule.** Use the source's own key when present (Alertmanager / Grafana `fingerprint`, CloudWatch `AlarmArn`, generic payload `fingerprint` field). Otherwise SHA-256 of (sourceConnectionId + title + sorted labels). Alertmanager and Grafana batches are split into one `NormalisedAlert` per alert. Grouping alerts into triage items is `incident`'s job.
 
-**Service hint.** Each alert source has settings `serviceLabelKey` (default `service`) and optional `defaultServiceId`; the value is resolved via `catalog.api`.
+**Service hint (decision D4).** `catalog` stores "alert match rules" per service (label key/value pairs); `integrations` applies them. For each `NormalisedAlert`, the alert's labels are checked against the rules read from `catalog.api`:
+
+| Result | `serviceHint` |
+|--------|---------------|
+| Exactly one service's rule matches | that service |
+| No rule matches | left unset; the responder picks the service when promoting the triage item |
+| Rules of several services match | left unset (no guess); the delivery log notes the services that matched |
+
+Rules are cached per org and reloaded when `catalog` publishes `ServiceUpdated`, `ServiceArchived` or `ServiceRestored`. Integrations keeps no label → service mapping of its own.
+
+### 3.5 Unknown people (decision A7)
+
+When a person reaches Firebreak through a connector but has no Firebreak account:
+
+| Case | Behaviour |
+|------|-----------|
+| On-call tool returns a person (`currentOnCall`) whose email matches no user | Integrations returns the `OnCallResponder` with the tool's email and name and no `UserId`. `people` creates the provisional Viewer when it pages them (`admin.api.PagedParticipation.provisionPagedUser`, people §3.4a). When the account appears, integrations stores an `ExternalIdentity` with `matchedBy = PROVISIONED` on the next lookup. |
+| A Slack user with no matching account acts inside an incident channel (slash command, pin, joining the channel) | Integrations calls `admin.api.PagedParticipation.provisionPagedUser(org, email, name, incidentId)` with the Slack profile email, then `grantPagedParticipation` for that incident, stores an `ExternalIdentity` with `matchedBy = PROVISIONED`, and runs the action as that user. |
+| A Slack user with no matching account runs `/incident declare` outside an incident channel | No incident to act in, so nothing is created; ephemeral reply asks them to get an invite from an admin. |
+| Slack profile has no email | No account is created; ephemeral reply explains why. |
+
+A provisional Viewer signs in to the web app by a one-time email link and can act in the incident they were paged into or joined without using a seat (FR-ADM-06). `admin` owns the account, the seat rules and the link; integrations sends the link email through `AuthEmailSender.sendLoginLink` (§4.1).
+
+### 3.6 Incident chat channel lifecycle
+
+| Event | Channel behaviour |
+|-------|-------------------|
+| Declared, normal | Public channel. |
+| Declared, restricted | Private channel; members kept in line with incident members (FR-DEC-07). |
+| Restricted → normal (decision B7) | The channel **stays private**, because Slack cannot make a private channel public. Membership is no longer trimmed to incident members; new participants, role holders and paged responders are still invited. `IncidentResource.private` stays true and the incident page shows a note: "Slack channel is private; ask a member to invite you". |
+| Normal → restricted (decision L3) | Slack cannot make a public channel private on most plans, so integrations creates a **new private channel**, invites the current incident members, posts a pointer in the old channel ("This incident is now restricted; discussion moved"), archives the old channel and updates `IncidentResource` to the new channel id. Pins and the Current State message are recreated in the new channel. |
+| Closed (decision I5) | `archiveAt` = Closed time + the org's `archiveChannelAfterClosedDays` (Slack setting, default 7, allowed 0–90; 0 = archive at once). A `CHAT_ARCHIVE` job archives the channel then; status becomes ARCHIVED. |
+| Re-opened before `archiveAt` | The scheduled archive is cancelled. |
+| Re-opened after archiving | The channel is unarchived and used again. |
+
+Teams (v1) follows the same rules where its API allows.
 
 ---
 
@@ -196,6 +246,10 @@ Names and signatures are the owners' (owner's spec is the source of truth; commo
 | `pir.api.spi.PirReminderSender` | pir | v1 | `send(org, recipient, reminder)` | Outbox |
 | `pir.api.spi.PirNarrativeDrafter` | pir | Later | `draft(org, incidentId, timeline)`; may read channel history itself | Sync |
 | `admin.api.spi.AdminNotifier` | admin | v1 | `notifyAdmins(org, notice)` | Outbox |
+| `admin.api.spi.AuthEmailSender` | admin | MVP | `sendInvite`, `sendPasswordReset`, `sendLoginLink(org, userId, email, link, incidentId?)` — invites, local-login emails (decision B1) and one-time sign-in links for provisional users (decision A7) | Outbox, high priority (a sign-in link may be needed during an incident) |
+| `admin.api.spi.BillingProvider` | admin | MVP | `checkoutUrl(org, plan, seats)`, `requestSeatQuantity(org, seats)`, `requestPlanChange(org, plan)`, `portalUrl(org)` — backed by the billing provider (e.g. Stripe Billing, decision A1) | Sync for URLs; seat/plan requests via outbox with retry. Results come back through the provider's webhook → `SubscriptionSync` |
+| `statuspage.api.spi.SignupQueue` | statuspage | v1 (decision E6) | `poll(max)`, `ack(queueMessageId)` over the durable queue that the sign-up edge function writes to while the API is down; built together with app infrastructure | Sync |
+| `catalog.api.spi.OnCallReferenceValidator` (one bean per on-call tool) | catalog | v1 (decision D3) | Check that a service's on-call reference (service / schedule / escalation policy) exists in the connected tool; see catalog spec | Sync, 3 s timeout; on timeout or tool down, report "could not check" so catalog only warns (MVP behaviour) |
 
 Not implemented here: `context.api.spi.TimelineDigestSource` (by `timeline`), `context.api.spi.PastIncidentSource` (by `pir`), `admin.api.spi.AuditVisibilityFilter` (by `incident`).
 
@@ -216,9 +270,11 @@ Not implemented here: `context.api.spi.TimelineDigestSource` (by `timeline`), `c
 | `PagingService.acknowledge`, `recordProviderAck`, `recordDeliveryStatus`; `PagingService.list`; `ParticipantService.join/leave` (`CHAT_CHANNEL`); `RoleAssignmentService.current` | people | FR-PPL-04, FR-PPL-06, channel invites, pinned roles |
 | `CurrentStateService.current(incidentId)` | context | Pinned message content |
 | `CadenceService.status(incidentId)` | comms | "Next update" on the pinned message (FR-CTX-02) |
-| `StatusUpdateService.publishNow` (`source = CHAT`, if Slack updates are added, comms OQ6) | comms | Chat-originated updates |
+| `StatusUpdateService.publishNow` (`audience = INTERNAL`, `source = UpdateSource.CHAT`) | comms | `/incident update <text>` from Slack (v1, decision E4); comms applies its normal rules (routing, cadence reset) |
 | `Directory.findByEmail / findByExternalId`, `AccessPolicy`, `OrgSettingsQuery` | admin | Identity matching, role checks |
-| `ServiceCatalog.findByKey / search`, `ResponderSuggestions` | catalog | Service hints, on-call refs |
+| `PagedParticipation.provisionPagedUser`, `grantPagedParticipation` | admin | Unknown Slack users acting in an incident channel (decision A7, §3.5) |
+| `SubscriptionSync.applySubscription` | admin | Billing-provider webhooks: plan and seat count (decision A1) |
+| `ServiceCatalog.findByKey / search`, `ResponderSuggestions`; per-service alert match rules | catalog | Service hints (decision D4, §3.4), on-call refs |
 
 ### 4.3 `integrations.api` (own public package)
 
@@ -237,7 +293,7 @@ Package `com.firebreak.integrations.api.events`. Because only `app` may depend o
 | `ConnectionCreated` | orgId, connectionId, connectorType, actor, occurredAt | Yes (admins) |
 | `ConnectionStatusChanged` | orgId, connectionId, connectorType, fromStatus, toStatus, reason, occurredAt | Yes (all users; degraded banner) |
 | `ConnectionDisconnected` | orgId, connectionId, connectorType, actor, occurredAt | Yes (admins) |
-| `IncidentResourceStatusChanged` (implements `IncidentEvent`) | orgId, incidentId, kind, status, url?, error?, actor = `SystemActor("integrations")`, occurredAt | Yes (incident viewers) |
+| `IncidentResourceStatusChanged` (implements `IncidentEvent`) | orgId, incidentId, kind, status (incl. ARCHIVED), url?, error?, actor = `SystemActor("integrations")`, occurredAt | Yes (incident viewers) |
 | `OutboundWebhookDisabled` | orgId, webhookId, consecutiveFailures, occurredAt | Yes (admins) |
 | `AuditEvent` (common) | for every change to Connection, credentials (no values), endpoints, identities, webhooks | — |
 
@@ -250,15 +306,16 @@ Event names match the owning specs (common §3.8).
 | Event | From | Reaction |
 |-------|------|----------|
 | `IncidentDeclared` | incident | Create Slack channel (private if restricted), set topic, invite declarer, post + pin Current State; create video bridge; report links to `incident.api`; queue outbound webhooks (FR-DEC-04) |
-| `IncidentStateChanged`, `IncidentSeverityChanged`, `IncidentDetailsUpdated` | incident | Update channel topic and pinned message; outbound webhooks. Resolved / re-opened (`reopened = true`) / Closed are all `IncidentStateChanged` (`to` = `RESOLVED` / active state / `CLOSED`); incident publishes no separate resolve/reopen/close events. |
-| `IncidentVisibilityChanged`, `IncidentMemberAdded/Removed` | incident | Keep private channel membership in line with incident members (FR-DEC-07) |
+| `IncidentStateChanged`, `IncidentSeverityChanged`, `IncidentDetailsUpdated` | incident | Update channel topic and pinned message; outbound webhooks. Resolved / re-opened (`reopened = true`) / Closed are all `IncidentStateChanged` (`to` = `RESOLVED` / active state / `CLOSED`); incident publishes no separate resolve/reopen/close events. On `CLOSED`: schedule the channel archive; on re-open: cancel it or unarchive (§3.6, decision I5). |
+| `IncidentVisibilityChanged`, `IncidentMemberAdded/Removed` | incident | Keep private channel membership in line with incident members while restricted (FR-DEC-07). Restricted → normal: channel stays private, membership trimming stops, note shown (§3.6, decision B7). |
+| `ServiceUpdated`, `ServiceArchived`, `ServiceRestored` | catalog | Reload the org's cached alert match rules (§3.4, decision D4) |
 | `CurrentStateUpdated` | context | Edit pinned "Current State" message (FR-CTX-02) |
 | `UpdateCadenceChanged` | comms | Re-render "next update due" on the pinned message (context §4.4) |
 | `RoleAssigned`, `RoleHandedOver` | people | Invite user to channel; update pinned message roles |
 | `PageDispatched` / `ParticipantJoined` | people | Invite paged responders (recipients read via `PagingService.list`) and new participants to the channel |
 | `StatusUpdatePublished` | comms | Outbound webhooks (delivery itself goes via SPI) |
 | `ActionCreated` / `ActionStatusChanged` | actions | Outbound webhooks |
-| `UserDeactivated` | admin | Delete `ExternalIdentity` rows; drop push registrations |
+| `UserDeactivated` | admin | Delete `ExternalIdentity` rows; delete the user's `PushSubscription` rows |
 
 ---
 
@@ -268,10 +325,11 @@ Event names match the owning specs (common §3.8).
 
 | Method | Path | Role | Purpose |
 |--------|------|------|---------|
-| GET | `/integrations/catalog` | Admin | Connector types, category, phase, auth kind, connected? |
+| GET | `/integrations/catalog` | Admin | Connector types, category, phase, auth kind, connected? (no plan gating, decision A8) |
 | GET | `/integrations/health` | Any user | Name + status of each connection (no settings) |
 | GET | `/integrations/connections` | Admin | List connections |
-| POST | `/integrations/connections` | Admin | Create key-based connection (type, settings, credentials); runs test |
+| POST | `/integrations/connections` | Admin | Create key-based connection (type, settings, credentials); runs test. A second Slack or Jira connection returns 409 in MVP (decision I6) |
+| POST | `/integrations/connections/{id}/make-default` | Admin | v1: make this the default Slack workspace / Jira site (decision I6) |
 | GET | `/integrations/connections/{id}` | Admin | Detail: settings, status, endpoints (URLs, never secrets) |
 | PATCH | `/integrations/connections/{id}` | Admin | Update settings |
 | PUT | `/integrations/connections/{id}/credentials` | Admin | Replace credentials (write-only) |
@@ -289,8 +347,9 @@ Event names match the owning specs (common §3.8).
 | POST | `/integrations/webhooks/{id}/test` | Admin | Send a signed `ping` |
 | GET | `/integrations/webhooks/{id}/deliveries` | Admin | Delivery attempts |
 | POST | `/integrations/webhooks/{id}/deliveries/{deliveryId}/redeliver` | Admin | Re-send |
-| POST / DELETE | `/integrations/me/push-subscriptions` | Any user | Register / remove this browser for push pages |
-| GET | `/incidents/{incidentId}/integrations` | `IncidentAccess.canView` | Channel link, video link, resource status |
+| GET | `/integrations/push/vapid-public-key` | Any user | Public key the browser needs to subscribe (decision I2) |
+| GET / POST / DELETE | `/integrations/me/push-subscriptions` | Any user | List / register / remove this browser's web-push registration (`PushSubscription`, decision I3) |
+| GET | `/incidents/{incidentId}/integrations` | `IncidentAccess.canView` | Channel link, video link, resource status, `private` flag and `archiveAt` for the channel |
 | POST | `/incidents/{incidentId}/integrations/resources/{kind}/retry` | Responder + `canEdit` | Retry a FAILED channel/bridge |
 
 Credentials and secrets are write-only: no response ever contains them (NFR-06).
@@ -312,6 +371,7 @@ Credentials and secrets are write-only: no response ever contains them (NFR-06).
 | POST | `/hooks/v1/paging/{provider}/status` | SMS/voice/push provider status + voice keypress | Provider signature | job id |
 | GET / POST | `/hooks/v1/ack/{ackToken}` | Ack link in SMS/push | Signed single-use token, 1 h expiry; GET shows confirm page, POST acks | token |
 | POST | `/hooks/v1/email/{provider}/events` | Bounces, complaints | Provider signature | message id |
+| POST | `/hooks/v1/billing/{provider}/events` | Subscription created / changed / cancelled (decision A1) | Provider webhook signature | provider customer id → org; passed to `admin.api.SubscriptionSync.applySubscription` (idempotent) |
 
 **Inbound response codes:** 202 accepted (stored, processed async); 200 duplicate; 400 unparseable (logged); 401 bad signature; 404 unknown or disabled token (no detail); 413 > 1 MB; 429 over limit (600 req/min per endpoint, design decision). Signature is checked before parsing. Slack commands are acknowledged within 3 s (Slack limit); the rest of the work uses `response_url`.
 
@@ -331,21 +391,20 @@ Folder `frontend/apps/web/src/features/integrations/` (route `/integrations`, al
 | `ConnectorCard` | IntegrationsPage | Name, logo, phase, status, Connect / Manage | — |
 | `ConnectDialog` | IntegrationsPage | OAuth redirect or API-key form; runs test before save | Admin |
 | `ConnectionDetailPage` | `/integrations/connections/:id` | Settings, health, endpoints, deliveries, identities, disconnect | Admin |
-| `SlackSettingsForm` | detail | Company incidents channel, channel name pattern, pin emoji | Admin |
-| `AlertSourceSetup` | detail | Endpoint URL with copy button, secret shown once, per-tool setup steps (Grafana contact point, Alertmanager `webhook_configs`, SNS subscription), service label mapping | Admin |
+| `SlackSettingsForm` | detail | Company incidents channel, channel name pattern, pin emoji, "archive channel N days after Closed" (default 7, decision I5); v1: default workspace | Admin |
+| `AlertSourceSetup` | detail | Endpoint URL with copy button, secret shown once, per-tool setup steps (Grafana contact point, Alertmanager `webhook_configs`, SNS subscription), link to the catalog's per-service alert match rules (decision D4) | Admin |
 | `OnCallSettingsForm` | detail | Region / instance URL, user matching summary | Admin |
 | `VideoSettingsForm` | detail | Default provider (Zoom or Meet), fallback static bridge URL | Admin |
-| `JiraSettingsForm` | detail | Project, issue type, status mapping (todo / in progress / done / abandoned ↔ Jira statuses), priority mapping, sync restricted incidents (off by default) | Admin |
+| `JiraSettingsForm` | detail | Jira Cloud site (decision I4), project, issue type, status mapping (todo / in progress / done / abandoned ↔ Jira statuses), priority mapping, sync restricted incidents (off by default) | Admin |
 | `DeliveryLog` | detail | Recent inbound deliveries with outcome and payload excerpt | Admin |
-| `IdentityMappingTable` | detail | Unmatched external users; manual match | Admin |
+| `IdentityMappingTable` | detail | Unmatched external users; manual match; people matched as provisional Viewers (`PROVISIONED`, decision A7) | Admin |
 | `HealthPanel` | detail | Status, last success, last error, "Test now" | Admin |
 | `DisconnectDialog` | detail | Explains effects; type name to confirm | Admin |
 | `WebhooksPage`, `WebhookForm`, `WebhookDeliveryLog` | `/integrations/webhooks` | Outbound webhooks (secret shown once, test, redeliver) | Admin |
 | `IntegrationHealthBanner` | app shell (exported) | Shows when a connector is DOWN / NEEDS_REAUTH, says what still works (NFR-02) | All |
-| `IncidentIntegrationsPanel` | incident page (exported) | Slack channel link, video link, status, Retry | Incident viewers |
+| `IncidentIntegrationsPanel` | incident page (exported) | Slack channel link, video link, status, Retry; note when the channel is private on a normal incident (decision B7); "archived" / "archives on <date>" | Incident viewers |
 | `RemoteObjectPicker` | catalog service form (exported) | Pick PD/Opsgenie/OnCall service, schedule or escalation policy | Admin |
-| `PushOptIn` | user settings (exported) | Browser push permission + registration | Any user |
-
+| `PushOptIn` | user settings (exported) | Browser web-push permission + registration, list of registered browsers (phone numbers are edited in admin's contact methods) | Any user |
 API client in `features/integrations/api.ts`; live status via the app's real-time channel (`ConnectionStatusChanged`, `IncidentResourceStatusChanged`). Cross-feature exports go through `features/integrations/index.ts`.
 
 ---
@@ -357,13 +416,13 @@ Integrations may depend on every module except `app` (common §3.2). It uses onl
 | Module | Why |
 |--------|-----|
 | common | Ids, `DomainEvent`, `IncidentEvent`, `Actor` (`IntegrationActor`), `AuditEvent`, errors, `RequestContext` |
-| admin | Users by email, org RBAC, seat status, org settings, deactivation events; implements `AdminNotifier` |
-| catalog | Service lookup for alert/change hints; service → on-call tool reference |
+| admin | Users by email, org RBAC, seat status, org settings, deactivation events; provisional Viewer accounts (`PagedParticipation`, A7); `SubscriptionSync` (A1); implements `AdminNotifier`, `AuthEmailSender`, `BillingProvider` |
+| catalog | Service lookup for alert/change hints; per-service alert match rules (D4); service → on-call tool reference; implements `OnCallReferenceValidator` (D3, v1) |
 | incident | Declare, alert ingestion, incident links, access checks, incident events |
 | people | Implements `OnCallProvider`, `DirectPageChannel`; acks, delivery status, participants; role and page events |
 | context | Implements `ChangeSource`, `ChannelHistorySource`, `SummaryGenerator`; current state for the pinned message |
-| comms | Implements `StakeholderChannelPublisher`, `NotificationSender`, `UpdateDraftAssistant`; cadence for the pinned message; `StatusUpdatePublished` for webhooks |
-| statuspage | Implements `StaticSiteStore`, `SiteHosting`, `StatusEmailSender`, `StatusSmsSender`, `StatusWebhookSender` |
+| comms | Implements `StakeholderChannelPublisher`, `NotificationSender`, `UpdateDraftAssistant`; cadence for the pinned message; `StatusUpdatePublished` for webhooks; `publishNow` for `/incident update` (E4, v1) |
+| statuspage | Implements `StaticSiteStore`, `SiteHosting`, `StatusEmailSender`, `StatusSmsSender`, `StatusWebhookSender`, `SignupQueue` (v1, E6) |
 | actions | Implements `IssueTracker`, `ActionNotifier`; live action create; follow-up sync |
 | timeline | Pin chat messages; `TimelineQueries` for AI drafts (Later). Resource outcomes reach the timeline through `IncidentResourceStatusChanged` (an `IncidentEvent`) |
 | pir | Implements `PirDocExporter`, `PirReminderSender`, `PirNarrativeDrafter` |
@@ -380,7 +439,8 @@ Integrations may depend on every module except `app` (common §3.2). It uses onl
 | NFR-04 Paging latency | Pages use a dedicated high-priority worker pool, never batched, never behind other jobs. Target: `DirectPageChannel.deliver` / `OnCallProvider.trigger` → provider accepted within people's 3 s per-call budget, so people meets 10 s p99 end to end. Metric `page_dispatch_latency_seconds`. |
 | NFR-05 Scale | Alert ingest sized for 1,000 services: sustain 100 alerts/s per org, burst 1,000/s across platform (design decision). 50 concurrent incidents → 50 channels and pinned messages synced. |
 | NFR-06 Security | TLS 1.2+ both ways. Credentials envelope-encrypted with per-org KMS data keys; decrypted only in memory for a call; never logged. Signatures compared in constant time. SSRF guard on customer URLs (HTTPS, public IPs only, no redirects to private ranges). Least OAuth scopes. |
-| NFR-07 Audit | `AuditEvent` for every connection, credential (metadata only), endpoint, identity and webhook change. |
+| NFR-07 Audit | `AuditEvent` for every connection, credential (metadata only), endpoint, identity (incl. provisional accounts created) and webhook change. |
+| NFR-11 Retention | Raw inbound payloads (`InboundDelivery`) are kept 30 days fixed, outside the org retention policy (decision I8). |
 | NFR-08 Privacy | Restricted incidents: private chat channel with members only; page text says "Restricted incident (SEVn) – open Firebreak" without title; excluded from outbound webhooks unless `includeRestricted`; Jira sync off unless enabled; never posted to the company channel. |
 | NFR-08a Status page | CDN publish runs from the job outbox and retries; status page keeps serving the last published files if publish fails. |
 | NFR-12 | Integration metrics (job lag, error rate, page latency) are exported to Firebreak's own monitoring, which alerts through a path independent of this paging pipeline. |
@@ -391,7 +451,7 @@ Integrations may depend on every module except `app` (common §3.2). It uses onl
 |------------------|-----------|
 | Slack / Teams | Incident declared and run in web UI. Channel creation retried with backoff for 24 h, then marked FAILED (Retry button). When it recovers: channel created, Current State posted, queued updates delivered in order. Slack page deliveries fail fast so `people` falls through to its next channel (ending SMS → voice). Updates still go by email. |
 | On-call tool | `currentOnCall` fails fast (≤ 3 s); `people` serves its own cached answer (people §3.6) or the owning team (FR-PPL-03). `trigger` failure is reported within 3 s so `people` can page the cached on-call person directly by SMS/voice. |
-| Push / SMS / voice provider | `deliver` returns failure fast; `people` moves to the next channel (people §3.4). **Design decision:** a secondary SMS/voice provider is configured for failover, because this is the fallback path itself. |
+| Push / SMS / voice provider | `deliver` returns failure fast; `people` moves to the next channel (people §3.4). SMS and voice fail over from the main vendor to the second vendor inside the 3 s budget (decision I1), because this is the fallback path itself. |
 | Email provider | Jobs retried for 24 h; failures reported to the caller's api. |
 | Video provider | Incident continues without bridge; org's fallback static bridge URL used if set (design decision: so FR-DEC-04 still yields a link); Retry offered. |
 | Jira / Linear / GitHub | Follow-ups stay editable in Firebreak; changes queued and pushed in order on recovery. |
@@ -406,7 +466,7 @@ Integrations may depend on every module except `app` (common §3.2). It uses onl
 | Idempotency (in) | Dedup by provider delivery id (Slack `event_id`, SNS `MessageId`, `X-GitHub-Delivery`, PagerDuty event id) or SHA-256 of body; duplicates return 200 without reprocessing. |
 | Rate limits (out) | Token bucket per connection matching provider limits; pages jump the queue. |
 | Ordering | Chat posts and issue updates for one incident/action are delivered in order (per-key serial queue). Pinned message updates are coalesced for 2 s; latest wins. |
-| Two-way sync conflicts | Per-field last-writer-wins by timestamp. Inbound changes equal to `lastPushedVersion` are ignored (loop prevention). Issues created in Jira without a Firebreak link are ignored (design decision: Firebreak is where follow-ups start, FR-ACT-05). |
+| Two-way sync conflicts | Per-field last-writer-wins by timestamp. Inbound changes equal to `lastPushedVersion` are ignored (loop prevention). Issues with no Firebreak link are ignored. An issue gets a link either when Firebreak creates it or when a user links an existing issue by key (decision I7): integrations checks the key on the org's connected site via `IssueTracker.fetch`, then sets the Firebreak id property on the issue so webhooks and retries find it; from then on the same sync rules apply. |
 | Webhook endpoint health | Outbound webhook disabled after 50 consecutive failed deliveries over ≥ 24 h; admin notified via `OutboundWebhookDisabled` (design decision). |
 
 ---
@@ -415,8 +475,8 @@ Integrations may depend on every module except `app` (common §3.2). It uses onl
 
 | Phase | Scope |
 |-------|-------|
-| **MVP** | Connection/credential/health core, admin UI. Slack: `/incident declare`, `/incident action`, auto channel (private for restricted), topic, pinned Current State sync, pin-to-timeline (emoji + message action), internal updates to incident + company channel, DM pages, join/leave → participants. Alerts: generic webhook, Grafana, Alertmanager, CloudWatch via SNS (D10). On-call: PagerDuty, Opsgenie, Grafana OnCall lookup, escalation, ack (D2). Direct paging push/SMS/voice with fallback. Email (internal updates, status page double opt-in + notifications). Video: Zoom, Google Meet. Jira two-way sync (D5). Outbound webhooks. Status page `StaticSiteStore`, `SiteHosting` (subdomain) and `StatusEmailSender`. All MVP connectors available on the Free plan (§11.1). |
-| **v1** | Microsoft Teams (D1). Datadog, New Relic (D10). Linear, GitHub Issues. GitHub, GitLab, ArgoCD, Jenkins, LaunchDarkly change sources (FR-CTX-04). Confluence, Google Docs, Notion exports (FR-DOC-08). SMS and webhook delivery for status page subscribers (FR-COM-04e) and stakeholder subscriptions (FR-COM-06). |
+| **MVP** | Connection/credential/health core, admin UI. Slack: `/incident declare`, `/incident action`, auto channel (private for restricted), topic, pinned Current State sync, pin-to-timeline (emoji + message action), internal updates to incident + company channel, DM pages, join/leave → participants, channel stays private after restricted → normal (B7), channel archive 7 days after Closed, org-configurable (I5). Provisional Viewer accounts for unknown Slack / on-call people (A7). One Slack workspace and one Jira site per org (I6). Alerts: generic webhook, Grafana, Alertmanager, CloudWatch via SNS (D10), with catalog alert match rules applied (D4); raw payloads kept 30 days (I8). On-call: PagerDuty, Opsgenie, Grafana OnCall lookup, escalation, ack (D2). Direct paging by browser web push (I2) and SMS/voice through a main and a failover vendor (I1). Email through a transactional provider (internal updates, status page double opt-in + notifications, `AuthEmailSender` invites / resets / sign-in links). Billing provider: `BillingProvider` and billing webhooks → `SubscriptionSync` (A1). Video: Zoom, Google Meet. Jira Cloud two-way sync (D5, I4), including linking an existing issue by key (I7). Outbound webhooks. Status page `StaticSiteStore`, `SiteHosting` (subdomain) and `StatusEmailSender`. Every connector, in every phase, is available on every plan (A8). |
+| **v1** | Microsoft Teams (D1). `/incident update` from Slack (and Teams) via `comms` with `UpdateSource.CHAT` (E4). `OnCallReferenceValidator` for catalog (D3). Status page sign-up edge function, durable queue and `SignupQueue` with app infrastructure (E6). Several Slack workspaces / Jira sites per org with a default each (I6). Datadog, New Relic (D10). Linear, GitHub Issues. GitHub, GitLab, ArgoCD, Jenkins, LaunchDarkly change sources (FR-CTX-04). Confluence, Google Docs, Notion exports (FR-DOC-08). SMS and webhook delivery for status page subscribers (FR-COM-04e) and stakeholder subscriptions (FR-COM-06). |
 | **Later** | Channel message history for AI catch-up and AI PIR drafts (FR-CTX-09, FR-DOC-09). Workflows triggered by incident events (§9 Phase 3). Data residency for stored payloads (NFR-08). |
 
 ---
@@ -463,6 +523,26 @@ Integrations may depend on every module except `app` (common §3.2). It uses onl
 24. A webhook URL resolving to a private IP is rejected on create and at send time.
 25. On `IncidentDeclared` with Zoom connected, a meeting is created and its join URL is passed to `incident.api.IncidentLinkService.setLink` and shown via `GET /incidents/{id}/integrations`.
 
+**Decisions applied**
+
+26. (A8) A Free-plan org can connect every connector in §3.1, including v1 ones once released; no connector call returns a plan error.
+27. (A7) PagerDuty returns an on-call person whose email matches no user: `currentOnCall` returns them with email and name and no `UserId`, and integrations creates no account itself (people provisions when paging).
+28. (A7) An unknown Slack user runs `/incident action …` in an incident channel: `PagedParticipation.provisionPagedUser` and `grantPagedParticipation` are called once, an `ExternalIdentity` with `matchedBy = PROVISIONED` is stored, and the action is created as that user; a second command does not create another account; the same user running `/incident declare` outside an incident channel gets an ephemeral error and no account.
+29. (B7) Making a restricted incident normal leaves the Slack channel private, stops removing non-members, and `GET /incidents/{id}/integrations` returns `private = true`.
+30. (L3) Making a normal incident restricted creates a new private channel with only incident members, posts a pointer in the old public channel, archives it, and `GET /incidents/{id}/integrations` returns the new channel with `private = true`.
+31. (I5) With the default setting, the channel is archived 7 days after Closed; re-opening on day 3 cancels the archive; re-opening after archiving unarchives it; an org setting of 0 archives at once.
+32. (I6) In MVP, creating a second Slack or Jira connection for the same org returns 409.
+33. (I7) Linking follow-up `A-3` to existing Jira issue `OPS-123` creates no new issue, sets the Firebreak id property on `OPS-123`, and a later status change in Jira reaches `actions` via `ExternalIssueSync`; an unknown key returns an error from `IssueTracker.fetch`.
+34. (I8) An `InboundDelivery` older than 30 days is deleted by the daily job even when the org's retention policy is longer.
+35. (D4) An alert whose labels match exactly one service's alert match rule gets that `serviceHint`; with no match or several matches `serviceHint` is empty.
+36. (I1) With the main SMS vendor failing, an SMS page is sent through the failover vendor and `deliver` still returns within 3 s.
+37. (I2, I3) A browser registers for web push; a push service 410 response deletes that `PushSubscription`; no phone number is stored by integrations.
+38. (v1, E4) `/incident update Database restored` in an incident channel calls `StatusUpdateService.publishNow` with `audience = INTERNAL` and `source = CHAT` as the matched user; a user without edit access to the incident gets an ephemeral error.
+39. (v1, D3) `OnCallReferenceValidator` reports a missing PagerDuty escalation policy as invalid, and reports "could not check" within 3 s when PagerDuty is down.
+40. (A7, B1) `AuthEmailSender.sendLoginLink` queues one email job and returns at once; with the email provider down the job is retried and the admin call is not blocked.
+41. (A1) A signed billing webhook for a seat change calls `SubscriptionSync.applySubscription` once; the same webhook delivered twice is a 200 duplicate; a bad signature gets 401 and nothing reaches `admin`.
+42. (v1, E6) Sign-ups written by the edge function while the API is down are returned by `SignupQueue.poll` and are not returned again after `ack`.
+
 ---
 
 ## 13. Open questions and assumptions
@@ -482,13 +562,20 @@ Integrations may depend on every module except `app` (common §3.2). It uses onl
 
 **Genuine unknowns**
 
-1. Vendors for SMS/voice, push and email (and the secondary SMS/voice provider). Not in requirements.
-2. "Built-in push" (§6): browser web push only, or a native mobile app? Requirements mention only a mobile-responsive web UI (NFR-09); this spec assumes web push.
-3. Where push registrations and phone numbers live: `admin` owns User contact methods (§8); this spec assumes `admin` stores phone numbers and integrations stores web push registrations as delivery details.
-4. Jira Cloud only, or also Jira Data Center? MVP assumes Cloud.
-5. Should the Slack channel be archived when the incident is Closed? Not stated; MVP leaves it open.
-6. Multiple Slack workspaces / Jira sites per org: excluded in MVP (design decision in §3.1); confirm with customers.
-7. Are v1 connectors (Teams, Datadog, docs exports, …) limited to the paid plan? §11.1 lists only MVP ones for Free.
-8. Can an existing Jira issue be linked to a follow-up action, or only created from Firebreak?
-9. Retention for `InboundDelivery` payloads (30 days assumed) vs. NFR-11 per-org retention policy.
-10. Unmatched Slack users (no Firebreak account with that email): assumed rejected with a sign-in link; confirm with FR-ADM-06 "paged users can take part without a seat".
+1. Resolved (decision I1): one main SMS/voice vendor plus a failover vendor, a transactional email provider and standard web push; vendor names picked by price and region cover (§3.1).
+2. Resolved (decision I2): browser web push only, no native app (§3.1).
+3. Resolved (decision I3): phone numbers live in `admin`; web-push registrations live here as `PushSubscription` (§3.2).
+4. Resolved (decision I4): Jira Cloud only (§3.1).
+5. Resolved (decision I5): the channel is archived 7 days after Closed; the org can change the delay (§3.6).
+6. Resolved (decision I6): one Slack workspace / Jira site per org in MVP; several, with a default, in v1 (§3.1, §3.2).
+7. Resolved (decision A8): all connectors are on every plan (§3.1).
+8. Resolved (decision I7): an existing Jira issue can be linked by key (§10.2; actions §3.4).
+9. Resolved (decision I8): raw inbound payloads are kept 30 days fixed, outside the org retention policy (§3.2).
+10. Resolved (decision A7): unmatched Slack / on-call people get a provisional Viewer account (`admin.api.PagedParticipation.provisionPagedUser`), sign in by one-time email link sent via `AuthEmailSender`, and act without a seat (§3.5).
+11. Resolved (decision B7): a channel stays private when a restricted incident becomes normal (§3.6).
+12. Resolved (decision D3): integrations implements `catalog.api.spi.OnCallReferenceValidator` in v1 (§4.1).
+13. Resolved (decision D4): catalog's per-service alert match rules are applied here; no match leaves the service unset (§3.4).
+14. Resolved (decision E4): `/incident update` arrives in v1 and calls `comms` with `UpdateSource.CHAT` (§4.2).
+15. Resolved (decision L3): normal → restricted moves the discussion to a new private channel; the old public channel gets a pointer and is archived (§3.6).
+16. Resolved (decision A1): integrations implements `admin.api.spi.BillingProvider` and passes billing webhooks to `admin.api.SubscriptionSync` (§4.1, §7.2).
+17. Resolved (decision E6): integrations, with app infrastructure, provides the v1 sign-up edge function, durable queue and `statuspage.api.spi.SignupQueue` (§4.1).

@@ -1,0 +1,240 @@
+FIREBREAK — PROJECT CONVERSATION LOG #3: MODULE SPECS
+=====================================================
+Date: 2026-12-03
+Participants: User, Claude (AI assistant, Claude Code)
+Related files: ../requirement.md
+               conversation.txt (log #1: writing the requirements)
+               conversation-2-module-scaffold.txt (log #2: module scaffold)
+               open-questions.md (decisions taken in this conversation)
+               ../backend/firebreak-*/specs.md (one spec per module)
+
+This is a record of the conversation that wrote a specification for every
+Firebreak backend module and settled the open questions they raised. User
+messages are quoted as written; assistant turns are summarised with the
+actions taken and the questions asked.
+
+
+------------------------------------------------------------------------------
+TURN 1 — USER
+------------------------------------------------------------------------------
+refer requirenment.md file in C:\Users\jay.chouksey_coditas\firebreak this
+path. Analyze the project module structure and create individual specs.md
+file for each module. Use subagents
+
+------------------------------------------------------------------------------
+TURN 1 — ASSISTANT
+------------------------------------------------------------------------------
+Actions:
+- Read requirement.md, README.md, the module scaffold design, each module's
+  package-info.java and the frontend feature folders. Found 14 backend
+  modules: common, app, and 12 product areas.
+- Decided where specs go: backend/firebreak-<module>/specs.md, covering the
+  module's backend and its frontend feature folder.
+- Wrote firebreak-common/specs.md first, as the shared rulebook for all
+  other specs:
+    - shared-kernel types (ids, DomainEvent, IncidentEvent, Actor,
+      AuditEvent, errors, RequestContext)
+    - which module owns each entity (one owner per entity)
+    - the allowed module dependencies, so Maven has no cycles
+    - event rules (past-tense records in <area>.api.events)
+    - the SPI rule: feature modules declare interfaces, integrations
+      implements them; feature modules never depend on integrations
+    - access-control and REST conventions
+    - a 13-section template every spec follows
+- Ran 12 subagents in parallel, one per product module (incident, people,
+  catalog, context, comms, statuspage, actions, timeline, pir, reporting,
+  admin, integrations). Each got the same rules and a module-specific scope.
+- Wrote firebreak-app/specs.md directly (application assembly, security,
+  real-time push, health).
+- As subagents reported, changed the shared rules:
+    - Key timestamps: incident records the raw facts; timeline owns the
+      combined view and TTA/TTM/TTR.
+    - Every DomainEvent carries an eventId() for de-duplication.
+    - New allowed dependencies (no cycles): people -> context,
+      comms -> context, actions -> statuspage.
+    - The service <-> status-page component mapping belongs to statuspage
+      (requirement §8 puts "linked services" on Component).
+- Ran one reconciliation subagent across all 14 specs. The owning module's
+  names win. It fixed event names (e.g. PageSent -> PageDispatched,
+  ServiceDeleted -> ServiceArchived), SPI names and missing API methods, and
+  added an Event catalog (§3.8) and SPI catalog (§3.9) to the common spec.
+
+Result: 14 specs, about 5,200 lines, all names consistent across modules.
+
+Question asked: settle the 4 remaining cross-module conflicts?
+
+
+------------------------------------------------------------------------------
+TURN 2 — USER
+------------------------------------------------------------------------------
+Yes, settle them
+
+------------------------------------------------------------------------------
+TURN 2 — ASSISTANT
+------------------------------------------------------------------------------
+Settled and applied the 4 conflicts:
+  1. Action <-> timeline links are owned by timeline (it may depend on
+     actions and checks the action exists). actions stores no timeline ids.
+  2. Evidence redaction is the one allowed change to a stored timeline
+     entry. On full removal timeline scrubs label/link/title; the audit
+     record keeps who/when/why but never the removed values.
+  3. Email bounces reach statuspage through a new SubscriberDeliveryFeedback
+     API called by integrations. Hard bounce, complaint or 3 soft bounces in
+     a row unsubscribes the address.
+  4. Notion is a v1 PIR export target next to Confluence and Google Docs
+     (requirement §6 lists it).
+
+
+------------------------------------------------------------------------------
+TURN 3 — USER
+------------------------------------------------------------------------------
+Show me the questions and their recommended answers with other options
+
+------------------------------------------------------------------------------
+TURN 3 — ASSISTANT
+------------------------------------------------------------------------------
+Actions: collected the open questions from every spec, merged duplicates,
+and wrote docs/open-questions.md: 67 questions in 11 groups (A plans and
+billing, B identity and access, C lifecycle, D paging, E communication and
+status page, F context, G timeline and PIR, H reporting, I integrations and
+vendors, J catalog, K platform). Each row has the question, a recommended
+answer, other options, the source spec and a Decision column. 24 are marked
+as needed before the MVP build.
+
+Question asked: accept all recommendations and update the specs?
+
+
+------------------------------------------------------------------------------
+TURN 4 — USER
+------------------------------------------------------------------------------
+Accept all, update
+
+------------------------------------------------------------------------------
+TURN 4 — ASSISTANT
+------------------------------------------------------------------------------
+Actions:
+- Marked all 67 rows "Accepted (Rec)" in open-questions.md.
+- Ran 5 subagents in parallel, each owning separate spec files:
+  admin/app/common; incident/people/catalog; comms/statuspage/context;
+  timeline/pir/reporting; actions/integrations. Each wrote the decisions into
+  the body of its specs and turned the matching open question into a
+  "Resolved (decision <ID>)" line.
+- A usage limit stopped all 5 subagents partway through.
+
+
+------------------------------------------------------------------------------
+TURN 5 — USER
+------------------------------------------------------------------------------
+I hit my usage limit while you were working, but it has reset now. Please
+continue from where you left off.
+
+------------------------------------------------------------------------------
+TURN 5 — ASSISTANT
+------------------------------------------------------------------------------
+Actions:
+- Resumed the 5 subagents; each re-read its files and finished.
+- Passed cross-module items between subagents while they ran, e.g.
+  per-severity pirRequired and falseAlarm (incident), team escalation
+  contacts and primaryTeamId (admin), AuthEmailSender / BillingProvider /
+  SignupQueue SPIs (integrations), bulk-read APIs for reporting's rebuild job.
+- Final sweep: aligned reporting with actions' bulk-read method, added the
+  missing comms and statuspage bulk-read APIs, and resolved two admin
+  questions already answered by the incident and people specs.
+- Added 4 new questions (L1–L4) raised during the work to
+  open-questions.md as Pending, with recommendations.
+
+Question asked: accept the 4 new recommendations (L1–L4)?
+
+
+------------------------------------------------------------------------------
+TURN 6 — USER
+------------------------------------------------------------------------------
+Accept L1–L4
+
+------------------------------------------------------------------------------
+TURN 6 — ASSISTANT
+------------------------------------------------------------------------------
+Actions: applied L1–L4 to the incident, pir, actions and integrations specs,
+marked them Accepted, and renumbered a duplicated acceptance-criteria number
+in the integrations spec. All 71 rows in open-questions.md are Accepted.
+
+
+------------------------------------------------------------------------------
+TURN 7 — USER
+------------------------------------------------------------------------------
+Create a conversation.txt for this conversation in the docs folder with the
+appropriate file name
+
+------------------------------------------------------------------------------
+TURN 7 — ASSISTANT
+------------------------------------------------------------------------------
+Actions: created this file at firebreak/docs/conversation-3-module-specs.txt,
+following the naming and format of the earlier logs.
+
+
+==============================================================================
+DECISION SUMMARY
+==============================================================================
+Shared contracts (firebreak-common/specs.md)
+S1   Spec location ...................... backend/firebreak-<module>/specs.md
+S2   Entity ownership ................... One owning module per entity (§3.1)
+S3   Module dependencies ................ Fixed allowed list, no cycles (§3.2)
+S4   External systems ................... SPIs declared by features,
+                                          implemented by integrations
+S5   Key timestamps / TTx ............... Raw facts in incident; TTA/TTM/TTR
+                                          owned by timeline
+S6   Status-page component mapping ...... Owned by statuspage
+
+Cross-module conflicts
+X1   Action <-> timeline links .......... Owned by timeline
+X2   Evidence redaction in timeline ..... Allowed; audit keeps no PII
+X3   Email bounces ...................... SubscriberDeliveryFeedback API
+X4   Notion export ...................... v1 PIR export target
+
+Open questions (full list in open-questions.md, all Accepted)
+A1–A8  Plans and billing ................ e.g. billing provider holds seats;
+                                          API keys use no seat; provisional
+                                          Viewer for unknown paged people
+B1–B8  Identity and access .............. e.g. own password + TOTP login;
+                                          break-glass login for Admins and
+                                          Responders; admin break-glass into
+                                          restricted incidents
+C1–C7  Lifecycle and metrics ............ e.g. "Report a problem" triage;
+                                          "Resolved — false alarm"; PIR
+                                          required for SEV1–2 by default
+D1–D4  Paging ........................... e.g. team escalation contacts; 5 min
+                                          ack timeout; catalog alert rules
+E1–E10 Communication / status page ...... e.g. email lists per severity in
+                                          MVP; public updates never edited
+F1–F6  Context .......................... e.g. 25 MB uploads; context is an
+                                          incident-page tab
+G1–G5  Timeline and PIR ................. e.g. timelineVisible() on events;
+                                          section locking in v1
+H1–H6  Reporting ........................ e.g. baseline = first 30 days
+I1–I8  Integrations and vendors ......... e.g. web push only; Jira Cloud only;
+                                          failover SMS/voice vendor
+J1–J2  Catalog .......................... fixed tiers; YAML export in v1
+K1–K3  Platform ......................... PostgreSQL LISTEN/NOTIFY for push
+L1   Re-open during PIR review .......... Allowed, back to Investigating
+L2   Overdue follow-up escalation ....... Owner, then team escalation contacts
+L3   Normal -> restricted Slack channel . New private channel, old archived
+L4   False alarm needs a PIR? ........... No
+
+Current project layout (new or changed in this conversation):
+  firebreak/
+    docs/
+      conversation.txt                     (log #1: requirements)
+      conversation-2-module-scaffold.txt   (log #2: module scaffold)
+      conversation-3-module-specs.txt      (this file)
+      open-questions.md                    (71 decisions, all Accepted)
+    backend/
+      firebreak-common/specs.md            shared contracts + catalogs
+      firebreak-app/specs.md
+      firebreak-incident/specs.md   firebreak-people/specs.md
+      firebreak-catalog/specs.md    firebreak-context/specs.md
+      firebreak-comms/specs.md      firebreak-statuspage/specs.md
+      firebreak-actions/specs.md    firebreak-timeline/specs.md
+      firebreak-pir/specs.md        firebreak-reporting/specs.md
+      firebreak-admin/specs.md      firebreak-integrations/specs.md
+
+Nothing committed yet.

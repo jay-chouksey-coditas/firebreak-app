@@ -66,7 +66,7 @@ Make sure **no action item is lost, during or after the incident** (G4). This mo
 | `title` | string 1–200 | Required. |
 | `description` | string ≤ 10 000, markdown | Optional. |
 | `ownerId` | `UserId?` | Optional for LIVE (unowned is highlighted); required for FOLLOW_UP. |
-| `teamId` | `TeamId?` | Required for FOLLOW_UP (completion rate per team, FR-ACT-06). If the caller leaves it out, it is set to the owner's main team (from `admin.api`) at creation or conversion. It does not change when the owner changes later. Reporting gives credit to this team only (decision H2). |
+| `teamId` | `TeamId?` | Required for FOLLOW_UP (completion rate per team, FR-ACT-06). If the caller leaves it out, it is set to the owner's `primaryTeamId` (from `admin.api` `UserSummary`) at creation or conversion. It does not change when the owner changes later. Reporting gives credit to this team only (decision H2). |
 | `status` | `ActionStatus` | See §3.2. |
 | `priority` | `URGENT` / `HIGH` / `MEDIUM` / `LOW` | Required for FOLLOW_UP (default MEDIUM). Optional for LIVE. |
 | `dueDate`, `originalDueDate` | `LocalDate?` | Required for FOLLOW_UP. A calendar date in the org's time zone (from `admin`), with no time part (decision G4). `originalDueDate` is set once, for ageing/slip reporting. |
@@ -82,7 +82,7 @@ Make sure **no action item is lost, during or after the incident** (G4). This mo
 
 1. A LIVE action can only be **created** while the incident is Declared, Investigating, Identified or Mitigated (or re-opened). After Resolved, new work is a follow-up. *Design decision:* keeps "live" and "follow-up" clearly distinct as FR-ACT-05 asks.
 2. A FOLLOW_UP can be created in any state from Declared to Closed (§4: follow-ups are tracked after Closed).
-3. A FOLLOW_UP always has `ownerId`, `teamId`, `priority`, `dueDate`. `teamId` defaults to the owner's main team; if the owner has no main team and none is given, the request fails with 400. A due date set from Firebreak cannot be before today in the org's time zone; one received from the tracker is accepted as is.
+3. A FOLLOW_UP always has `ownerId`, `teamId`, `priority`, `dueDate`. `teamId` defaults to the owner's `primaryTeamId`; if the owner has no `primaryTeamId` and none is given, the request fails with 400. A due date set from Firebreak cannot be before today in the org's time zone; one received from the tracker is accepted as is.
 4. Converting LIVE → FOLLOW_UP needs owner, priority and due date (team defaults as in 3); `number` and links are kept.
 5. Only FOLLOW_UP actions can have a `trackerLink`; one link per action; one action per external issue.
 6. Every write checks `IncidentAccess.canEdit` (FR-DEC-07). Reads check `canView`.
@@ -201,7 +201,7 @@ Org setting `FollowUpPolicy`: `remindBeforeDays` (default 2), `escalateAfterDays
 |----------------------------|--------|----|
 | due in `remindBeforeDays` business days or fewer | `DUE_SOON` | owner |
 | due date passed | `OVERDUE` (once, then every 5 business days) | owner |
-| overdue by ≥ `escalateAfterDaysOverdue` business days | `ESCALATED` (once) | owner + team (see Open question 5) |
+| overdue by ≥ `escalateAfterDaysOverdue` business days | `ESCALATED` (once) | owner, then the owner's team escalation contacts from `admin.api` `Directory.escalationContacts` (default team leads; decision L2) |
 
 The due date itself stays a plain calendar date: a follow-up may be due on a Saturday, and it is late from the next day. Only the reminder counts skip weekends.
 
@@ -228,7 +228,7 @@ ABANDONED follow-ups are left out of `due` and of `onTimeRate`, and are always r
 ```java
 public interface ActionService {
   ActionView createLive(IncidentId id, CreateLiveAction cmd);       // title, ownerId?, description?, priority?, hypothesisId?, source, requestId?
-  ActionView createFollowUp(IncidentId id, CreateFollowUp cmd);     // title, ownerId, teamId? (default: owner's main team), priority, dueDate, description?, source, syncTo?
+  ActionView createFollowUp(IncidentId id, CreateFollowUp cmd);     // title, ownerId, teamId? (default: owner's primaryTeamId), priority, dueDate, description?, source, syncTo?
   ActionView linkExistingIssue(ActionId id, TrackerType t, String externalKey, long version); // decision I7, §3.4
   ActionView update(ActionId id, UpdateAction cmd, long version);   // title, description, ownerId, priority, dueDate, teamId (partial)
   ActionView changeStatus(ActionId id, ActionStatus to, String reason, long version);
@@ -333,7 +333,7 @@ Org-level template and policy changes publish `AuditEvent` only.
 | `PublicUpdatePublished` (statuspage) | incidentId, updateId, firstUpdate | Complete `PUBLIC_UPDATE_PUBLISHED` items. |
 | `UserDeactivated` (admin) | userId | Open live actions → unowned (highlighted); open follow-ups flagged "owner left" on the team list. |
 
-APIs called: `incident.api` (`IncidentAccess`, incident state, severity, type), `people.api` (`RoleDefinitionService`, `RoleAssignmentService.current`), `comms.api` (`StatusUpdateService.list(incident, audience)` — has a published update of audience X), `statuspage.api` (`PublicIncidentQuery.findByIncident` — has a public update been published), `context.api` (`HypothesisService.find` — hypothesis exists in same incident), `catalog.api` (runbook links), `admin.api` (users, teams, each user's main team for the default `teamId`, org RBAC, org time zone).
+APIs called: `incident.api` (`IncidentAccess`, incident state, severity, type), `people.api` (`RoleDefinitionService`, `RoleAssignmentService.current`), `comms.api` (`StatusUpdateService.list(incident, audience)` — has a published update of audience X), `statuspage.api` (`PublicIncidentQuery.findByIncident` — has a public update been published), `context.api` (`HypothesisService.find` — hypothesis exists in same incident), `catalog.api` (runbook links), `admin.api` (users, teams, each user's `primaryTeamId` for the default `teamId`, org RBAC, org time zone).
 
 ---
 
@@ -377,7 +377,7 @@ Restricted incidents (NFR-08): stats include their follow-ups as counts only; ti
 | `ActionBoard` | component, shown as the **Actions tab** of the incident page (decision F6; no separate incident-scoped nav item) | Columns TODO / IN_PROGRESS / DONE / ABANDONED (last two collapsed). Unowned cards have a badge, icon and border (not colour only, NFR-10) and sort first. Filters: mine, unowned. Live updates via push. |
 | `ActionQuickAdd` | component | Title + optional owner, Enter to save; usable on a phone (NFR-09). |
 | `ActionDetailDrawer` | component | Edit fields, status, links to hypotheses, linked timeline entries (read from timeline `GET /timeline?actionId=`), tracker link with `TrackerSyncBadge` and warnings, conflict notes; "Link existing issue" (enter key, see the fields that will change, confirm). |
-| `FollowUpForm` | component | Owner, team (pre-filled with the owner's main team and updated when the owner is changed, until the user picks a team by hand), priority, due date (date picker in the org's time zone), "Create in Jira" or "Link existing Jira issue". Used by incident page and PIR. |
+| `FollowUpForm` | component | Owner, team (pre-filled with the owner's `primaryTeamId` and updated when the owner is changed, until the user picks a team by hand), priority, due date (date picker in the org's time zone), "Create in Jira" or "Link existing Jira issue". Used by incident page and PIR. |
 | `ChecklistPanel` | component | Checklists with progress bar, auto-completed tag, skip with reason. |
 | `OpenActionsPrompt` | component | Shown after Resolved when live actions are still open: finish, convert or abandon. |
 | `RunbookStepsPicker` | component (v1) | Pick a service runbook, edit steps, create actions. |
@@ -393,7 +393,7 @@ Restricted incidents (NFR-08): stats include their follow-ups as counts only; ti
 | Module | Why |
 |--------|-----|
 | `common` | Ids, `IncidentEvent`, `Actor`, `AuditEvent`, errors, `RequestContext`. |
-| `admin` | Users, teams, each user's main team (default follow-up team), org RBAC, org time zone; `UserDeactivated`. |
+| `admin` | Users, teams, each user's `primaryTeamId` (default follow-up team), org RBAC, org time zone; `UserDeactivated`. |
 | `catalog` | Runbook links (FR-ACT-07). |
 | `incident` | `IncidentAccess`, state, severity/type ids and events. |
 | `people` | Role definitions (role checklists), current assignments, `RoleAssigned`. |
@@ -423,7 +423,7 @@ Not depended on: `timeline` (it depends on us), `integrations` (SPI instead, §3
 
 | Phase | Scope |
 |-------|-------|
-| **MVP** | Action entity, live actions (web, API, Slack via `integrations`), status machine, action board with unowned highlight; checklists by severity and role, default templates, admin template editor, auto-complete (`ROLE_ASSIGNED`, `STATUS_UPDATE_PUBLISHED`, `PUBLIC_UPDATE_PUBLISHED`); follow-ups with owner/team (default: owner's main team)/priority/due date (calendar date, org time zone); Jira two-way sync with conflict handling, including linking an existing Jira issue by key (I7); open-actions prompt at resolution; follow-up list page. Store `completedAt`, `originalDueDate` from day one so v1 stats have history. |
+| **MVP** | Action entity, live actions (web, API, Slack via `integrations`), status machine, action board with unowned highlight; checklists by severity and role, default templates, admin template editor, auto-complete (`ROLE_ASSIGNED`, `STATUS_UPDATE_PUBLISHED`, `PUBLIC_UPDATE_PUBLISHED`); follow-ups with owner/team (default: owner's `primaryTeamId`)/priority/due date (calendar date, org time zone); Jira two-way sync with conflict handling, including linking an existing Jira issue by key (I7); open-actions prompt at resolution; follow-up list page. Store `completedAt`, `originalDueDate` from day one so v1 stats have history. |
 | **v1** | Links to hypotheses and timeline events (FR-ACT-03); incident-type checklists (FR-DEC-06); reminders and escalation counted in business days Mon–Fri (G4), `FollowUpPolicy`, stats API for `reporting` with abandoned shown separately (FR-ACT-06, FR-RPT-03, H6); `allFollowUpsForRebuild` bulk read for reporting's rebuild job (H4); runbook steps as actions (FR-ACT-07); Linear and GitHub Issues trackers; `/incident action` from Microsoft Teams (handled in `integrations`, same api). |
 | **Later** | Holiday calendar for business-day counts (G4); configurable auto-complete rules / workflows triggered by incident events (§9 "advanced automation"); AI-suggested follow-ups from PIR (§9 AI items). |
 
@@ -453,7 +453,7 @@ Not depended on: `timeline` (it depends on us), `integrations` (SPI instead, §3
 20. (v1) Stats for a team with 4 due follow-ups (3 done on time, 1 late) and 1 abandoned return `onTimeRate = 0.75`, `abandoned = 1`.
 21. (v1) Linking a hypothesis from another incident returns 400; creating actions from 5 runbook steps creates 5 TODO actions in order with `source = RUNBOOK`.
 22. Every write produces one `AuditEvent` with before/after.
-23. Creating a follow-up without `teamId` stores the owner's main team; if the owner has no main team the request returns 400 naming `teamId`. Changing the owner later does not change `teamId`.
+23. Creating a follow-up without `teamId` stores the owner's `primaryTeamId`; if the owner has no `primaryTeamId` the request returns 400 naming `teamId`. Changing the owner later does not change `teamId`.
 24. With org time zone `Asia/Kolkata`, a due date of today (in that zone) is accepted and yesterday's is rejected with 400; a follow-up due on 10 March and done at 23:30 local time on 10 March counts as `doneOnTime`.
 25. Linking an existing Jira issue by key stores the link, shows the differing fields first, and pushes Firebreak's values; an unknown key returns 400; a key already linked to another action returns 409; no new Jira issue is created.
 26. (v1) With `remindBeforeDays = 2`, a follow-up due on a Monday gets its `DUE_SOON` notice on the Thursday before (Saturday and Sunday are not counted); no reminder job runs on a weekend.
@@ -469,14 +469,14 @@ Not depended on: `timeline` (it depends on us), `integrations` (SPI instead, §3
 | 2 | Resolved: `actions` may now depend on `statuspage` (common §3.2); external-update items use `PUBLIC_UPDATE_PUBLISHED`, completed from `PublicUpdatePublished`. | — |
 | 3 | Resolved: `people` still cannot depend on `actions`; the shift-handover open-actions list is composed in the frontend (people reads current state/hypotheses from `context` server-side). | — |
 | 4 | Resolved: `catalog` stores runbook steps (v1, typed into the catalog); `RunbookStepsPicker` pre-fills from `ServiceCatalog.runbooks` and lets the user edit. | — |
-| 5 | **Open:** who receives an escalation for an overdue follow-up? No "team lead" exists in §8. Assumed: owner + the team (team channel / members, resolved by `integrations`). | product |
+| 5 | Resolved (decision L2): an overdue escalation goes to the owner, then the owner's team escalation contacts (`Directory.escalationContacts`, default team leads, decision D1) (§3.5). | — |
 | 6 | Resolved (decision H6): ABANDONED follow-ups are left out of the §10 rate and shown separately (§3.6). | — |
 | 7 | Event names and fields consumed in §6 match the owners' specs (`IncidentDeclared`, `IncidentSeverityChanged`, `IncidentDetailsUpdated`, `IncidentStateChanged`, `RoleAssigned`, `RoleHandedOver`, `StatusUpdatePublished`, `PublicUpdatePublished`, `UserDeactivated`). | incident, people, comms, statuspage, admin |
 | 8 | **Assumption:** `people` stores role definitions only; the role's checklist (FR-PPL-01) lives here keyed by `RoleDefinitionId`. Same for incident types (FR-DEC-06) keyed by `IncidentTypeId`. | people, incident |
 | 9 | **Assumption:** `integrations` owns tracker project choice, status mapping and user matching (by email), and calls `ExternalIssueSync` for inbound webhooks and `ActionService.createLive` for `/incident action`. | integrations |
 | 10 | Start-up check in §3.3 uses existing owner apis: `comms.api.StatusUpdateService.list(incident, audience)`, `people.api.RoleAssignmentService.current`, `statuspage.api.PublicIncidentQuery.findByIncident`. | comms, people, statuspage |
 | 11 | Resolved (decision G4): due dates are calendar dates in the org time zone; reminder day counts are business days Mon–Fri with no holidays (v1); holiday calendar later (§3.5). | — |
-| 12 | Resolved (decision H2): a follow-up's `teamId` defaults to the owner's main team (from `admin.api`) and is the only team credited in reports (§3.1, §3.6). | — |
+| 12 | Resolved (decision H2): a follow-up's `teamId` defaults to the owner's `primaryTeamId` (from `admin.api` `UserSummary`) and is the only team credited in reports (§3.1, §3.6). | — |
 | 13 | Resolved (decision I7): an existing tracker issue can be linked by key; normal sync rules apply after linking (§3.4). | — |
 | 14 | Resolved (decision F6): the action board is the Actions tab of the incident page; `/actions` stays the org-wide follow-up list (§8). | — |
 | 15 | Resolved (decision H4): `ActionQuery.allFollowUpsForRebuild` gives `reporting` a bulk read for its v1 rebuild job (§4). | — |

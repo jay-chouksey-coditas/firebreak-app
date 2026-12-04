@@ -131,3 +131,16 @@ Questions that came up in more than one spec are merged; the source column lists
 | K1 ★ | Which broker fans live updates out to several app nodes? | PostgreSQL `LISTEN/NOTIFY` in MVP (no new infrastructure); move to Redis if load needs it. | Redis from the start. | app | Accepted (Rec) |
 | K2 | Where does `RequestContext` live? | Interface in `common`, implementation in `app` using `admin.api`. | Implementation in `admin`. | common | Accepted (Rec) |
 | K3 | `SeatlessParticipationRecorded` is not an `IncidentEvent`. Agree? | Yes. It is a billing fact, not incident history. | Make it an `IncidentEvent` so it shows on the timeline. | admin OQ5 | Accepted (Rec) |
+
+---
+
+## L. New questions raised while applying the decisions
+
+These came up while the decisions above were written into the specs. All four recommendations were accepted on 2026-12-03 and applied to the specs.
+
+| # | Question | Recommended | Other options | Source | Decision |
+|---|----------|-------------|---------------|--------|----------|
+| L1 | Can an incident be re-opened while it is in Post-Incident Review? (§4 allows re-open only from Resolved.) | Yes: it goes back to Investigating. The draft PIR is kept and shows a "refresh from timeline" prompt. | Only from Resolved; otherwise declare a new incident linked to the old one. | pir OQ-3 | Accepted (Rec) |
+| L2 | Who gets the escalation for an overdue follow-up action? | The owner first, then the owner's team escalation contacts (decision D1, default team leads). | Owner plus the whole team. · Owner plus the IC of the incident. | actions 5 | Accepted (Rec) |
+| L3 | A normal incident becomes restricted, but Slack cannot make its public channel private. | Create a new private channel, invite current members, post a pointer in the old channel and archive it. | Keep the public channel and show a warning. · Only on Slack plans that allow converting channels. | integrations 15 | Accepted (Rec) |
+| L4 | Does an incident resolved as a false alarm need a PIR? | No, whatever its severity. (Applied in the incident spec.) | Follow the normal severity rule (C5). | incident (C3 + C5) | Accepted (Rec) |
