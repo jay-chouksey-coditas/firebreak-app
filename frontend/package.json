@@ -9,6 +9,7 @@
     "build": "npm run build --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
     "dev:web": "npm run dev -w @firebreak/web",
-    "dev:status": "npm run dev -w @firebreak/status-page"
+    "dev:status": "npm run dev -w @firebreak/status-page",
+    "test": "npm run test --workspaces --if-present"
   }
 }

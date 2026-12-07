@@ -1,0 +1,32 @@
+{
+  "id": "3f2a1c4e-8b7d-4e21-9a6f-0c5d2e7b9a10",
+  "domainEvent": {
+    "eventId": "7c1d9e02-5a44-4b3f-8e6a-2d9f0b1c3a55",
+    "orgId": "3f2a1c4e-8b7d-4e21-9a6f-0c5d2e7b9a10",
+    "occurredAt": "2026-12-03T10:15:30.123456789Z"
+  },
+  "incidentEvent": {
+    "eventId": "7c1d9e02-5a44-4b3f-8e6a-2d9f0b1c3a55",
+    "orgId": "3f2a1c4e-8b7d-4e21-9a6f-0c5d2e7b9a10",
+    "occurredAt": "2026-12-03T10:15:30.123456789Z",
+    "incidentId": "3f2a1c4e-8b7d-4e21-9a6f-0c5d2e7b9a10",
+    "actor": { "type": "USER", "userId": "7c1d9e02-5a44-4b3f-8e6a-2d9f0b1c3a55" }
+  },
+  "auditEvent": {
+    "eventId": "7c1d9e02-5a44-4b3f-8e6a-2d9f0b1c3a55",
+    "orgId": "3f2a1c4e-8b7d-4e21-9a6f-0c5d2e7b9a10",
+    "occurredAt": "2026-12-03T10:15:30.123456789Z",
+    "actor": { "type": "SYSTEM", "component": "retention-job" },
+    "entityType": "Incident",
+    "entityId": "42",
+    "action": "UPDATED",
+    "before": "{\"title\":\"a\"}",
+    "after": null
+  },
+  "apiError": {
+    "code": "NOT_FOUND",
+    "message": "Incident not found",
+    "details": ["incidentId"],
+    "traceId": "4bf92f3577b34da6"
+  }
+}

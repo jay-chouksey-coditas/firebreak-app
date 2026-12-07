@@ -1,0 +1,10 @@
+ServiceCatalogImported
+eventId: java.util.UUID
+orgId: com.firebreak.common.OrgId
+occurredAt: java.time.Instant
+actor: com.firebreak.common.Actor
+importId: java.util.UUID
+created: int
+updated: int
+archived: int
+unchanged: int

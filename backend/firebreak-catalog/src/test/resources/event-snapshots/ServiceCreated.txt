@@ -1,0 +1,10 @@
+ServiceCreated
+eventId: java.util.UUID
+orgId: com.firebreak.common.OrgId
+occurredAt: java.time.Instant
+actor: com.firebreak.common.Actor
+serviceId: com.firebreak.common.ServiceId
+key: java.lang.String
+name: java.lang.String
+owningTeamId: com.firebreak.common.TeamId
+tier: com.firebreak.catalog.api.Tier

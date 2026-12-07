@@ -25,3 +25,8 @@ export type IncidentState = (typeof INCIDENT_STATES)[number]
 export type Severity = string
 
 export const DEFAULT_SEVERITIES: readonly Severity[] = ['SEV1', 'SEV2', 'SEV3', 'SEV4']
+
+export type * from './contract'
+
+export { openStream } from './stream.ts'
+export type { OpenStreamOptions, StreamHandle, StreamMessage } from './stream.ts'

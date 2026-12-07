@@ -1,0 +1,11 @@
+PageTriggered
+eventId: java.util.UUID
+orgId: com.firebreak.common.OrgId
+occurredAt: java.time.Instant
+incidentId: com.firebreak.common.IncidentId
+actor: com.firebreak.common.Actor
+pageId: com.firebreak.people.api.PageId
+targetType: com.firebreak.people.api.TargetType
+targetId: java.util.UUID
+route: com.firebreak.people.api.PageRoute
+reason: com.firebreak.people.api.PageReason

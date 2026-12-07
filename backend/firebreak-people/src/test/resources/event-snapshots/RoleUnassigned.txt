@@ -1,0 +1,9 @@
+RoleUnassigned
+eventId: java.util.UUID
+orgId: com.firebreak.common.OrgId
+occurredAt: java.time.Instant
+incidentId: com.firebreak.common.IncidentId
+actor: com.firebreak.common.Actor
+roleId: com.firebreak.people.api.RoleDefinitionId
+roleKey: java.lang.String
+userId: com.firebreak.common.UserId

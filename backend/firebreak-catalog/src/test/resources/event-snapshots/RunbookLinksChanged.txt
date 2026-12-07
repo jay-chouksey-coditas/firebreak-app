@@ -1,0 +1,7 @@
+RunbookLinksChanged
+eventId: java.util.UUID
+orgId: com.firebreak.common.OrgId
+occurredAt: java.time.Instant
+actor: com.firebreak.common.Actor
+serviceId: com.firebreak.common.ServiceId
+links: java.util.List<com.firebreak.catalog.api.RunbookLink>

@@ -1,0 +1,10 @@
+PageAcknowledged
+eventId: java.util.UUID
+orgId: com.firebreak.common.OrgId
+occurredAt: java.time.Instant
+incidentId: com.firebreak.common.IncidentId
+actor: com.firebreak.common.Actor
+pageId: com.firebreak.people.api.PageId
+acknowledgedBy: com.firebreak.common.UserId
+ackSource: com.firebreak.people.api.AckSource
+ackAt: java.time.Instant

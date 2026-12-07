@@ -1,0 +1,219 @@
+FIREBREAK — PROJECT CONVERSATION LOG #5: IMPLEMENTING THE MODULE TASKS (COMMON, ADMIN)
+=====================================================================================
+Date: 2026-12-04
+Participants: User, Claude (AI assistant, Claude Code)
+Related files: ../requirement.md
+               conversation-4-module-test-plans.txt (log #4)
+               2026-12-04-tasks-md-generation-conversation.txt (where the tasks.md files came from)
+               ../backend/firebreak-*/tasks.md  (input, ticked as work is done)
+               ../backend/firebreak-common/, ../backend/firebreak-app/,
+               ../backend/firebreak-admin/      (output)
+
+This is a record of the conversation that started implementing the tasks in
+each module's tasks.md, in dependency order. User messages are quoted as
+written; assistant turns are summarised with the actions taken. The session ran
+out of context once and was continued from a summary, so the earliest turns are
+summarised more briefly than the later ones. Nothing has been committed to git.
+
+
+------------------------------------------------------------------------------
+TURN 1 — USER
+------------------------------------------------------------------------------
+Refer this path C:\Users\jay.chouksey_coditas\firebreak there are tasks in each
+module start implementing the tasks of each module. Refer tasks.md file
+
+------------------------------------------------------------------------------
+TURN 1 — ASSISTANT
+------------------------------------------------------------------------------
+Actions:
+- Found 14 backend Maven modules, each with tasks.md, specs.md, plan.md and
+  test.md. Chose to work in dependency order: common, then admin, catalog,
+  incident, and so on, ticking each task in its tasks.md and running
+  `backend\mvnw.cmd verify` after each step.
+- Started with firebreak-common (tasks T01 to T04): the id types, Actor,
+  DomainEvent, IncidentEvent, RequestContext, AuditEvent, the exception
+  hierarchy and ApiError, plus the app-level JSON configuration, the API
+  exception handler, the clock configuration and the ArchUnit rule sets.
+- Stack in use: Java 25, Spring Boot 4.2, Spring Modulith 2.2, Jackson 3,
+  ArchUnit, JUnit 5, AssertJ.
+
+------------------------------------------------------------------------------
+TURN 2 — USER
+------------------------------------------------------------------------------
+Continue common T05-T09
+
+------------------------------------------------------------------------------
+TURN 2 — ASSISTANT
+------------------------------------------------------------------------------
+Actions:
+- Finished common T05 to T09: architecture rules parameterised by root package
+  and self-tested against deliberately violating fixture classes, the
+  TypeScript contract package in frontend/packages/shared with a golden JSON
+  file, and the surefire configuration in the parent pom.
+- All common tasks are ticked. Full build green.
+
+------------------------------------------------------------------------------
+TURN 3 — USER
+------------------------------------------------------------------------------
+Next module
+
+------------------------------------------------------------------------------
+TURN 3 — ASSISTANT
+------------------------------------------------------------------------------
+Actions:
+- Moved to firebreak-admin. Wrote its pom, the whole public api package
+  (enums, records, interfaces, 19 event records, the SPIs), the permission
+  matrix, the entitlement table and the pure seat policy (ADM-T01 to T05).
+- Started ADM-T06 (audit store). Asked how to run the persistence tests, since
+  Docker is not installed on this machine.
+
+------------------------------------------------------------------------------
+TURN 4 — USER
+------------------------------------------------------------------------------
+Use H2 in tests
+
+------------------------------------------------------------------------------
+TURN 4 — ASSISTANT
+------------------------------------------------------------------------------
+Decision recorded: persistence tests run on in-memory H2 in PostgreSQL mode,
+with Flyway applying the real migrations. Migrations must therefore be
+portable SQL: no partial indexes, no advisory locks, TEXT/UUID/TIMESTAMP WITH
+TIME ZONE types.
+
+Actions (ADM-T06, audit store):
+- Per-organisation SHA-256 hash chain, locked through a head row
+  (SELECT ... FOR UPDATE), duplicate events dropped on (org, eventId).
+- Personal data of User events (name, email, contact methods) stored as
+  tokens, with the real values in an AES-GCM encrypted vault, so anonymising a
+  user later removes the data without breaking the chain.
+- Keyset-paged listing with filters and a visibility filter hook.
+- 45 new tests, including 50 threads appending to one chain, tamper detection,
+  1 MB payloads and an ArchUnit test that admin only listens to AuditEvent.
+- Deferred, with notes in tasks.md: the REST endpoint (needs AccessPolicy,
+  ADM-T11), the INSERT/SELECT-only database role (provisioning), rejecting
+  events for unknown organisations (needs the org table).
+- Admin build: 88 tests green. T06 ticked.
+
+------------------------------------------------------------------------------
+TURN 5 — USER
+------------------------------------------------------------------------------
+Yes, continue   (answering "Continue with admin T07 (org and retention)?")
+
+------------------------------------------------------------------------------
+TURN 5 — ASSISTANT
+------------------------------------------------------------------------------
+Actions (ADM-T07, organisation and retention, at service level):
+- V3__org.sql, OrgService (sign-up of the organisation, rename, time zone),
+  OrgSettingsQueryImpl (working days always Mon-Fri), RetentionService
+  (audit at least 365 days; more than 365 on FREE gives 403 PLAN_REQUIRED),
+  AuditPurger and AuditPurgeJob.
+- The purge deletes only a leading run of the chain and stores the hash of the
+  last deleted entry as a checkpoint, so the remaining chain still verifies and
+  tampering after a purge is still detected.
+- Bug found by the tests: the default zone was ZoneOffset.UTC, whose id is "Z",
+  so it failed the same zone check as admin-chosen zones. Changed to
+  ZoneId.of("UTC").
+- Admin build: 124 tests green. T07 ticked.
+- Deferred: REST endpoints (ADM-T11), the sign-up Admin user (ADM-T08),
+  scheduling the purge job (app module), unknown-organisation rejection in the
+  audit listener (a throwing listener would be retried forever, so it needs a
+  policy decision first).
+
+------------------------------------------------------------------------------
+TURN 6 — USER
+------------------------------------------------------------------------------
+Yes, continue   (answering "Continue with admin T08 (users and seats)?")
+
+------------------------------------------------------------------------------
+TURN 6 — ASSISTANT
+------------------------------------------------------------------------------
+Actions (ADM-T08, users and seats, at service level):
+- V4__users_seats.sql, UserService (sign-up with the creator as first Admin,
+  invite, reuse of a paged provisional user, accept invite, role change,
+  deactivate, reactivate, profile, listing, seat summary and seat history),
+  ContactMethodValidator (E.164 phones, one primary per type, no PUSH type).
+- Every seat and last-Admin change runs under the organisation's row lock, so
+  the Free limit of 5 and the "at least one active Admin" rule hold under
+  concurrent requests. Billing and invite email run after the transaction and
+  never fail the request.
+- Problem found: H2 rejected `value` and `position` as column names; renamed.
+- Also hit the known shell problem: a long heredoc failed, so files were
+  written with the file tools instead.
+- 85 new tests, including parallel invites at 4 of 5 seats, two Admins
+  demoting each other, and parallel sign-ups with the same email.
+- Deferred: REST, password on accept-invite and a tokenised invite link
+  (ADM-T10), retrying a failed billing seat request (only logged for now).
+- Assumptions: email unique across all organisations ignoring case (G-03),
+  names capped at 100 characters (G-05), SeatThresholdReached fires when a
+  seat-adding change reaches the limit (G-19). T08 ticked.
+
+------------------------------------------------------------------------------
+TURN 7 — USER
+------------------------------------------------------------------------------
+Yes, continue   (answering "Continue with admin T09 (teams and Directory)?")
+
+------------------------------------------------------------------------------
+TURN 7 — ASSISTANT
+------------------------------------------------------------------------------
+Actions (ADM-T09, teams and the Directory API, at service level):
+- V5__teams.sql, TeamService (create, update, replace members, archive),
+  EscalationContacts (contacts, else leads, else members; active users only),
+  DirectoryImpl (all 11 methods), UserService.setPrimaryTeam, and batched user
+  loading so a 5,000-user lookup uses a fixed number of queries per 500 users.
+- Deviation from tasks.md: no partial unique index on lower(name), because H2
+  has none. A column that is NULL once a team is archived gives the same rule.
+  Leads and escalation contacts are flags on member rows, so they cannot stop
+  being members.
+- Bug caught while writing: a LIKE escape clause was written with a single
+  backslash inside a Java string and would have silently broken the search;
+  fixed before the first run.
+- 26 team tests, 13 Directory tests and 6 escalation unit tests. Full build:
+  250 tests green. T09 ticked.
+- Deferred: REST (ADM-T11); DIR-023/024 after anonymisation exists
+  (ADM-T16), simulated at row level for now.
+
+------------------------------------------------------------------------------
+TURN 8 — USER
+------------------------------------------------------------------------------
+Create a conversation.txt file for this conversation and add it in the docs
+folder with the appropriate name
+
+------------------------------------------------------------------------------
+TURN 8 — ASSISTANT
+------------------------------------------------------------------------------
+Actions:
+- Looked at docs/: conversation.txt through conversation-4 already exist, so
+  this log is numbered 5 and named for what it covers.
+- Wrote this file as docs/conversation-5-admin-module-implementation.txt in the
+  same format as the earlier logs.
+
+
+==============================================================================
+STATE AT THE END OF THIS CONVERSATION
+==============================================================================
+
+Done and ticked in tasks.md
+- firebreak-common: T01 to T09.
+- firebreak-admin: T01 to T09.
+
+Not done yet
+- firebreak-admin T10 to T18: local login, sessions and TOTP (T10);
+  AccessPolicy, request authorisation and API keys (T11); plans and billing
+  sync; paged participation; v1 items; cross-cutting; frontend plan note.
+- The other 12 modules: catalog, incident, context, people, comms, statuspage,
+  actions, timeline, pir, reporting, integrations, app.
+
+Cross-cutting items to remember
+- Nothing is committed to git.
+- All admin REST endpoints are deferred to ADM-T11, when AccessPolicy exists;
+  everything so far is implemented and tested at service level.
+- The docs disagree on the number of capabilities (15 vs 16); 16 was used.
+- Flyway: admin uses V1 to V5 so far (V11 is planned). Other modules need their
+  own locations or version ranges so versions do not collide.
+- Tests run on H2 in PostgreSQL mode, so behaviour on real PostgreSQL is not
+  yet verified.
+- Assumptions made where the docs are silent: org, user and team names capped
+  at 100 characters; email unique across organisations; purge removes only a
+  leading run of the audit chain.
+- Not yet decided: what the audit listener should do with an event for an
+  unknown organisation.

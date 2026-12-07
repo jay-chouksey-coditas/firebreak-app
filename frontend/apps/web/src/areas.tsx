@@ -12,24 +12,22 @@ import { ReportingPage } from './features/reporting'
 import { AdminPage } from './features/admin'
 import { IntegrationsPage } from './features/integrations'
 
-type Area = {
-  path: string
-  label: string
-  element: ReactElement
-}
-
-/** One entry per product area. Paths match the backend module names. */
-export const areas: Area[] = [
-  { path: 'incident', label: 'Incidents', element: <IncidentPage /> },
+/** Org-level areas, in navigation order. Paths and labels come from areaNav.ts. */
+export const areas: { path: string; label: string; element: ReactElement }[] = [
+  { path: 'incidents', label: 'Incidents', element: <IncidentPage /> },
   { path: 'people', label: 'People', element: <PeoplePage /> },
   { path: 'catalog', label: 'Catalog', element: <CatalogPage /> },
-  { path: 'context', label: 'Context', element: <ContextPage /> },
   { path: 'comms', label: 'Comms', element: <CommsPage /> },
   { path: 'statuspage', label: 'Status page', element: <StatusPagePage /> },
-  { path: 'actions', label: 'Actions', element: <ActionsPage /> },
-  { path: 'timeline', label: 'Timeline', element: <TimelinePage /> },
   { path: 'pir', label: 'Reviews', element: <PirPage /> },
   { path: 'reporting', label: 'Reporting', element: <ReportingPage /> },
   { path: 'admin', label: 'Admin', element: <AdminPage /> },
   { path: 'integrations', label: 'Integrations', element: <IntegrationsPage /> },
 ]
+
+/** The pages shown as tabs inside one incident. */
+export const incidentTabPages: Record<string, ReactElement> = {
+  timeline: <TimelinePage />,
+  context: <ContextPage />,
+  actions: <ActionsPage />,
+}

@@ -1,0 +1,12 @@
+RoleHandedOver
+eventId: java.util.UUID
+orgId: com.firebreak.common.OrgId
+occurredAt: java.time.Instant
+incidentId: com.firebreak.common.IncidentId
+actor: com.firebreak.common.Actor
+roleId: com.firebreak.people.api.RoleDefinitionId
+roleKey: java.lang.String
+fromUserId: com.firebreak.common.UserId
+toUserId: com.firebreak.common.UserId
+note: java.lang.String
+shiftHandoverId: java.util.UUID

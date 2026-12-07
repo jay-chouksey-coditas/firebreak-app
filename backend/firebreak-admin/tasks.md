@@ -25,91 +25,99 @@ Missing: everything else. No admin tests, persistence, REST, security, events, S
 
 ## Tasks
 
-- [ ] **ADM-T01 Common prerequisites** [MVP]
+- [x] **ADM-T01 Common prerequisites** [MVP]
   - Requirements: enabling for all (common §2; NFR-07 via `AuditEvent`).
   - Depends on: none (modifies `firebreak-common`).
   - Deliverables: ids, `Actor`, `AuditEvent`, `DomainEvent` extension, `RequestContext`, `ApiError`, exceptions (carry `code`), `CommonTypesTest`.
   - Tests: no TC ids (G-01 in test.md §7); 4 unit tests listed in plan.
   - Done when: `mvnw.cmd -f backend/pom.xml verify` green including `ModuleStructureTest`.
 
-- [ ] **ADM-T02 Persistence, Flyway baseline and test harness** [MVP]
+- [x] **ADM-T02 Persistence, Flyway baseline and test harness** [MVP]
   - Requirements: NFR-06/07 groundwork; module boundary.
   - Depends on: ADM-T01.
   - Deliverables: pom deps (jdbc, flyway, postgres, Testcontainers, ArchUnit); `V1__admin_baseline.sql`; `api.events` and `api.spi` `package-info`; `PostgresIT`, `MutableClock`, fakes (billing, notifier, email, visibility filter, KMS, TOTP generator); `AdminModuleBoundaryTest`, `FlywayMigrationIT`.
   - Tests: TC-ADM-NFR-025.
   - Done when: `-Dtest=AdminModuleBoundaryTest` passes; full `verify` incl. app health test passes (ambiguity A decided).
 
-- [ ] **ADM-T03 Public API surface** [MVP]
+- [x] **ADM-T03 Public API surface** [MVP]
   - Requirements: FR-ADM-04, §11.1 (types only).
   - Depends on: ADM-T01.
   - Deliverables: enums (`OrgRole`, `Plan`, `Feature`, 16-value `Capability`, ...), 7 interfaces per specs §4, all §5 events, SPIs, `PushedToClients` marker, `Page`/`PageRequest` in admin.api (ambiguity B).
   - Tests: TC-ADM-RBAC-026, EVT-015/019/020/023/025.
   - Done when: `-Dtest=ApiContractTest` passes.
 
-- [ ] **ADM-T04 Permission matrix and entitlement table** [MVP]
+- [x] **ADM-T04 Permission matrix and entitlement table** [MVP]
   - Requirements: FR-ADM-04, §11.1/D7.
   - Depends on: ADM-T03.
   - Deliverables: `PermissionMatrix` (incl. `pagedSeatless`), `EntitlementTable` (6 paid features, max status pages 1, audit retention 365/unbounded).
   - Tests: TC-ADM-RBAC-001/002/003/017/025, PLAN-010/011/016.
   - Done when: `-Dtest='PermissionMatrixTest,EntitlementTableTest'` passes.
 
-- [ ] **ADM-T05 Seat decision rules (pure)** [MVP]
+- [x] **ADM-T05 Seat decision rules (pure)** [MVP]
   - Requirements: FR-ADM-06 rules, §11.1/D9 (S2-S4, S9, S11).
   - Depends on: ADM-T03.
   - Deliverables: `SeatPolicy`, `SeatDecision`, `SeatCounts` (`FREE_LIMIT=5`, `isLastAdmin`, `canDowngrade`).
   - Tests: TC-ADM-SEAT-001/002/005/016/017/023/030/031, PLAN-007/013/017.
   - Done when: `-Dtest=SeatPolicyTest` passes.
 
-- [ ] **ADM-T06 Audit store (hash chain, pseudonymisation, vault, listener, query)** [MVP]
+- [x] **ADM-T06 Audit store (hash chain, pseudonymisation, vault, listener, query)** [MVP]
+  - _Done (H2 PG-mode tests): chain/store/listener/pseudonymiser/vault/KMS/query service + `V2__audit.sql`. Per-org lock is a `FOR UPDATE` head row (portable, no advisory lock). Deferred: `GET /api/v1/audit-events` → ADM-T11 (needs AccessPolicy); INSERT/SELECT-only DB role → provisioning (not portable to H2); unknown-org rejection → ADM-T07 (org table)._
   - Requirements: NFR-07, B4, NFR-06.
   - Depends on: ADM-T01..T03.
   - Deliverables: `AuditChain`, `AuditStore`, `AuditListener` (`@ApplicationModuleListener`, dedupe on `eventId`, per-org advisory lock), `Pseudonymiser`, `PersonalDataVault` (+`KmsPort`), `GET /api/v1/audit-events`, `V2__audit.sql` (INSERT/SELECT-only role).
   - Tests: TC-ADM-AUD-001..024, EVT-026..030, NFR-018.
   - Done when: `-Dtest='AuditChainTest,PseudonymiserTest'` plus audit ITs pass; 50-thread append yields one linear chain.
 
-- [ ] **ADM-T07 Organisation, sign-up, settings and retention** [MVP]
+- [x] **ADM-T07 Organisation, sign-up, settings and retention** [MVP]
+  - _Done at service level (H2 PG-mode tests): `V3__org.sql`, `OrgService`, `OrgSettingsQueryImpl`, `RetentionService`, `AuditPurger` + `AuditPurgeJob` (checkpoint hash; `AuditService.verify` honours it). Deferred: REST endpoints (`POST /orgs`, `/org*`) and their 401/403/400-unknown-field cases → ADM-T11 (needs AccessPolicy/web layer); creator Admin user + seat in sign-up → ADM-T08; scheduling `AuditPurgeJob.run()` → app module; unknown-org rejection in the audit listener → left out (a throwing listener would be retried forever; needs a policy). Purge removes only a leading run of the chain (stops at the first in-retention entry) to keep it contiguous. Org name max 100 chars (G-05 assumption)._
   - Requirements: NFR-11, FR-ADM-01 (navigation only), G4 (Mon-Fri).
   - Depends on: ADM-T03, T04, T06 (sign-up user part finished in ADM-T08).
   - Deliverables: `OrgService`, `OrgSettingsQueryImpl`, `RetentionService`, `AuditPurgeJob` (checkpoint hash), `POST /orgs`, `GET|PATCH /org`, `GET /org/entitlements`, `GET|PUT /org/retention`, `V3__org.sql`.
   - Tests: TC-ADM-ORG-001..023, RET-001..015.
   - Done when: `-Dtest='OrgServiceIT,OrgApiIT,RetentionIT'` passes; sign-up test is `@Disabled("Task 8")` until ADM-T08.
 
-- [ ] **ADM-T08 Users, contact methods, seat lifecycle, last-Admin rule** [MVP]
+- [x] **ADM-T08 Users, contact methods, seat lifecycle, last-Admin rule** [MVP]
+  - _Done at service level (H2 PG-mode tests): `V4__users_seats.sql`, `UserService` (signUp, invite incl. provisional reuse, acceptInvite, changeRole, deactivate, reactivate, updateProfile, list/get, seats, seatHistory), `ContactMethodValidator`, org-row lock for all seat/last-Admin paths, billing + invite email after the transaction and never blocking. 85 tests incl. concurrent invites, concurrent last-Admin demotion, parallel sign-ups. Deferred: REST (`/users*`, `/me`, `/seats`, 403/401 cases) → ADM-T11; password set on accept-invite and tokenised invite link (`InviteLinks` placeholder) → ADM-T10; `primaryTeamId` validation and team filter → ADM-T09; retrying a failed `requestSeatQuantity` (SEAT-037 "retried") → not done, logged only; `UserSummary.teamIds` empty until T09. Email uniqueness is global and case-insensitive (G-03 assumption). Name max 100 (G-05 assumption). `SeatThresholdReached` fires when a seat-adding change reaches the limit (G-19)._
   - Requirements: FR-ADM-02, FR-ADM-04, FR-ADM-06 (seat enforcement, Viewer to paid role change), §11.1, NFR-05.
   - Depends on: ADM-T03..T07 (completes ADM-T07 sign-up).
   - Deliverables: `UserService` (invite, changeRole, deactivate, reactivate, profile, `acceptInvite`), `ContactMethodValidator` (E.164, no PUSH), `SeatService`, `/users*`, `/me` PATCH, org-row lock for seat paths, `V4__users_seats.sql`; billing seat request after commit, non-blocking.
   - Tests: TC-ADM-USR-* (except 008/012/016/017/030/034/045/048 finished elsewhere), SEAT-001..040 (except 010/014/015/036), EVT-004..009/022.
   - Done when: `-Dtest='ContactMethodValidatorTest,UserServiceIT,UserApiIT,SeatServiceIT,SeatConcurrencyIT'` plus re-enabled sign-up test pass; concurrency tests SEAT-032/033 green.
 
-- [ ] **ADM-T09 Teams and Directory API** [MVP]
+- [x] **ADM-T09 Teams and Directory API** [MVP]
+  - _Done at service level (H2 PG-mode tests): `V5__teams.sql`, `TeamService` (create, update, setMembers, archive), `EscalationContacts`, `DirectoryImpl` (all 11 methods), `UserService.setPrimaryTeam`, batched user loading (fixed queries per 500 users, 5,000-user batch tested). Deviation: the unique-name rule uses an `active_name_key` column (NULL when archived) instead of a partial index, because H2 has no partial indexes; leads and escalation contacts are flags on member rows so "must be members" cannot break. Removing a member drops their lead/contact flags and clears their primary team if it was this team (G-12, G-13); archived teams are read-only (G-14); escalation falls back to leads when no contact is ACTIVE (G-15); search excludes anonymised users (G-16). Deferred: REST (`/teams*`, 403 cases) → ADM-T11; DIR-023/024 re-run after anonymisation exists → ADM-T16 (simulated at row level here)._
   - Requirements: FR-ADM-02, D1, H2, B5.
   - Depends on: ADM-T03, T08.
   - Deliverables: `TeamService` (create, update, setMembers, archive), `EscalationContacts` (contacts, leads, members; ACTIVE only), `DirectoryImpl` (11 methods), `/teams*`, `V5__teams.sql` (partial unique index on `lower(name)`).
   - Tests: TC-ADM-TEAM-001..028, DIR-001..024 (DIR-023/024 in ADM-T16), EVT-010..012, USR-012/030.
   - Done when: `-Dtest='EscalationContactsTest,TeamServiceIT,TeamApiIT,DirectoryIT'` passes.
 
-- [ ] **ADM-T10 Local login, sessions, TOTP, password reset** [MVP]
+- [x] **ADM-T10 Local login, sessions, TOTP, password reset** [MVP]
+  - _Done (H2 PG-mode tests, real Spring wiring via `AdminTestContext`/`ApiIT`): `V6__auth.sql`, `PasswordHasher` (Argon2id via BouncyCastle `bcprov-jdk18on:1.80`, added to the admin pom because spring-security-crypto 7.2 is not in the offline repo), `TotpService` (+/-1 step, no replay via stored last step, secret as KMS ciphertext), `LoginService` (identical 401 for every identification failure, lockout 5 failures/15 min per credential), `LoginRateLimiter` (in-memory per node, 429 `RATE_LIMITED` via `AdminExceptionAdvice`), DB-backed `SessionService` (valid only while the user is ACTIVE; `UserDeactivated` listener also revokes rows), `AuthTokens` + `PasswordResetService`, `AccountService` (sign-up with password, accept-invite sets password), tokenised `TokenInviteLinks` (replaces the placeholder), `/auth/*` endpoints (`AuthController`) behind a fail-closed `AdminAccessInterceptor` (`@Public` / `@Authenticated` / `@Requires`; session bearer token only, API keys and capability checks come in ADM-T11). Admin without TOTP gets an enrolment-only session (`ENROLMENT_REQUIRED`). Global email uniqueness was already enforced in V4. Deferred: break-glass and SSO login -> ADM-T15; one-time login links -> ADM-T13; the rate limiter is per node (database lockout is the shared backstop); session cookie transport (bearer header only); `POST /orgs` sign-up endpoint -> ADM-T11 (service `AccountService.signUp` is ready). `AuditListenerArchTest` now also allows admin's own events as listener parameters (session end, cache invalidation)._
   - Requirements: NFR-01, NFR-06, B1.
   - Depends on: ADM-T02, T08.
   - Deliverables: `PasswordHasher` (Argon2id), `TotpService` (+/-1 step, no replay), `LoginService`, `SessionService` (DB-backed), `LoginRateLimiter`, `PasswordResetService`, `/auth/*` endpoints, `V6__auth.sql`, unique `lower(email)` across orgs (G-03).
   - Tests: TC-ADM-AUTH-001..009/013..020/026..029/032/033/036/037, NFR-001..003/016; USR-045 finished here.
   - Done when: `-Dtest='TotpServiceTest,LoginRateLimiterTest,LoginServiceIT,AuthApiIT'` passes; login works with all SPIs failing.
 
-- [ ] **ADM-T11 AccessPolicy, request authorisation, API keys** [MVP]
+- [x] **ADM-T11 AccessPolicy, request authorisation, API keys** [MVP]
+  - _Done (H2 PG-mode tests): `V7__api_keys.sql`, `AccessPolicyImpl` + `AccessCache` (5 s TTL plus invalidation on role change/deactivate/reactivate), `GrantLookup` SPI-style hook (implemented by ADM-T13; absent = no grants), single `AdminSecurity.require(Capability)`, `ApiKeyService`/`ApiKeyAuthenticatorImpl` (`fbk_<prefix>_<secret>`, SHA-256 hash only, soft idempotent revoke, no secret in events/audit), REST for org (`POST /orgs` sign-up, `GET|PATCH /org`, entitlements, retention), users (list/filter/cursor, invite, get, patch, role, deactivate/reactivate), `/me`, teams, `/seats`, `/api-keys`, `/audit-events`. `AdminEndpointAuthorisationIT` discovers every handler from the mappings: exactly one access rule each, a fixed PUBLIC allow-list, 401 without credentials, 403 per role vs the matrix, enrolment-only sessions blocked. Decisions: API-key brute-force limiting fails closed (401, not 429); `/audit-events` needs a user (an API key gets 403); `POST /teams` takes name/schedule/leadIds only (members via PUT); `GET /seats` delivered here (T14 adds seatless parts). `/org/entitlements` reads the table until ADM-T12 provides `Entitlements`. Deferred: per-node rate limiter state shared across nodes._
   - Requirements: FR-ADM-04, FR-ADM-05, NFR-03, NFR-06.
   - Depends on: ADM-T04, T08, T10.
   - Deliverables: `AccessPolicyImpl` + per-org `AccessCache` + `GrantLookup`, single `AdminSecurity.require(Capability)`, `ApiKeyService`, `ApiKeyAuthenticatorImpl` (`fbk_<prefix>_<secret>`, hash only), `/api-keys*`, `GET /me`, `V7__api_keys.sql`.
   - Tests: TC-ADM-RBAC-004..027, KEY-001..023, USR-008, SEAT-040.
   - Done when: `-Dtest='AccessPolicyIT,AdminEndpointAuthorisationIT,ApiKeyServiceIT,ApiKeyApiIT'` passes; table-driven 403 test covers every admin endpoint.
 
-- [ ] **ADM-T12 Plans, billing, SubscriptionSync** [MVP]
+- [x] **ADM-T12 Plans, billing, SubscriptionSync** [MVP]
+  - _Done (H2 PG-mode tests): `V8__plan.sql` (subscription ref + last applied `effectiveAt`), `SubscriptionSyncImpl` (sole writer, org-row lock, idempotent, older update ignored, `PlanChanged` + audit only on change, PAID needs seats >= 1, FREE stores null), `EntitlementsImpl` + `EntitlementCache` (5 s TTL, cleared by `PlanChanged`), `PlanService` (checkout, portal, downgrade check under the org lock counting pending invites, then `requestPlanChange`), `PlanController` (`POST /org/billing/checkout`, `GET /org/billing/portal`, `PUT /org/plan` 202; all `MANAGE_SEATS_PLAN`), `/org/entitlements` now reads `Entitlements`. Provider failure -> 503 `BILLING_UNAVAILABLE`, plan untouched. `PlanWriterArchTest` proves only `SubscriptionSyncImpl` calls the plan write and no other main SQL assigns plan/seats. Assumptions taken: `PUT /org/plan` accepts FREE only (PAID -> 400, already FREE -> 409 `ALREADY_FREE`). Deferred: PLAN-008/009 SSO config kept across downgrade -> ADM-T15 (SSO does not exist yet; the plan gate itself is tested); the billing webhook endpoint lives in integrations, not admin; PLAN-032 UI push -> frontend. No new SPIs, so `AdminSpiFallbacks` is unchanged._
   - Requirements: §11.1, D7, D9, A1, NFR-04 (non-blocking billing).
   - Depends on: ADM-T04, T05, T07, T08.
   - Deliverables: `EntitlementsImpl`, `SubscriptionSyncImpl` (sole writer of plan/seats, idempotent, ignores older `effectiveAt`), `PlanService` (checkout, portal, downgrade 409 `DOWNGRADE_SEAT_LIMIT`), `EntitlementCache`, `POST /org/billing/checkout`, `GET /org/billing/portal`, `PUT /org/plan` (202), `V8__plan.sql`.
   - Tests: TC-ADM-PLAN-001..032, EVT-003.
   - Done when: `-Dtest='PlanServiceIT,SubscriptionSyncIT,PlanApiIT'` passes; ArchUnit proves no other plan writer.
 
-- [ ] **ADM-T13 Paged participation, provisional users, one-time login links** [MVP]
+- [x] **ADM-T13 Paged participation, provisional users, one-time login links** [MVP]
+  - _Done (H2 PG-mode tests): `V9__paged_grants.sql`, `PagedParticipationImpl` (+`GrantLookup`; person row locked per decision, so parallel grants are one grant and exactly one "first of the month"; re-opens after ENDED, `end` no-op when absent, DEACTIVATED/ANONYMISED -> 409 `USER_NOT_ELIGIBLE`, other org -> 404, no seat/plan/billing code on the path, proved by `PagedNoSeatCheckArchTest`), `AdminNoticePolicy` (month of `pagedAt` in the org time zone), `UserService.provisionPaged` (idempotent per org + email, case-insensitive, blank name -> email local part, deactivated or foreign-org email -> 409, one login link only on creation), `OneTimeLoginLinkService` (15 min, hash only, invalid at exactly expiry, single use under parallel calls, a new link retires older ones, converted/deactivated people are refused), `LoginLinkController` (`POST /auth/login-link` always 202, `GET /auth/login-link/{token}`; both added to the PUBLIC allow-list in `AdminEndpointAuthorisationIT`). PAGE-024 is a seeded 80-step property test over invites, role changes, deactivations, sync and downgrades. Decisions: the first grant of a month calls `AdminNotifier` once after commit (failure only logged); a new login link replaces older ones (plan.md, not the AUTH-035 assumption that L1 stays valid); the link GET answers 200 `{sessionToken, redirectTo}` instead of a 302 because session transport is bearer-only until the cookie transport exists; repeat provisioning does not resend a link (the person can ask for one). Deferred: retry of failed admin notices, seatless list, seen/digest -> ADM-T14; PAGE-004/010/011/016/020/021/036 are v1 REST. No new SPIs, so `AdminSpiFallbacks` is unchanged._
   - Requirements: FR-ADM-06 (paged rule, MVP per specs §11), §11.1 (never lock out an active incident), A6, A7.
   - Depends on: ADM-T08, T10, T11.
   - Deliverables: `PagedParticipationImpl` (+`GrantLookup`), `AdminNoticePolicy` (month bucket in org time zone), `OneTimeLoginLinkService`, `/auth/login-link*`, `V9__paged_grants.sql`; no seat or plan check on the grant path.

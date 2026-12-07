@@ -1,0 +1,9 @@
+ParticipantJoined
+eventId: java.util.UUID
+orgId: com.firebreak.common.OrgId
+occurredAt: java.time.Instant
+incidentId: com.firebreak.common.IncidentId
+actor: com.firebreak.common.Actor
+userId: com.firebreak.common.UserId
+joinSource: com.firebreak.people.api.JoinSource
+seatless: boolean

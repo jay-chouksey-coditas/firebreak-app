@@ -1,0 +1,12 @@
+PageDispatched
+eventId: java.util.UUID
+orgId: com.firebreak.common.OrgId
+occurredAt: java.time.Instant
+incidentId: com.firebreak.common.IncidentId
+actor: com.firebreak.common.Actor
+pageId: com.firebreak.people.api.PageId
+route: com.firebreak.people.api.PageRoute
+tool: com.firebreak.people.api.OnCallTool
+channels: java.util.List<com.firebreak.people.api.PageChannel>
+fallback: boolean
+dispatchLatencyMs: long

@@ -1,0 +1,9 @@
+ParticipantLeft
+eventId: java.util.UUID
+orgId: com.firebreak.common.OrgId
+occurredAt: java.time.Instant
+incidentId: com.firebreak.common.IncidentId
+actor: com.firebreak.common.Actor
+userId: com.firebreak.common.UserId
+leaveReason: com.firebreak.people.api.LeaveReason
+activeDuration: java.time.Duration

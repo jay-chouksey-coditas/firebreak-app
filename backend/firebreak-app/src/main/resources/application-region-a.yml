@@ -1,0 +1,4 @@
+# One region of the active/passive pair (NFR-01). Everything environment-specific still comes from environment
+# variables; this file only names the region and may override non-secret settings.
+firebreak:
+  region: region-a

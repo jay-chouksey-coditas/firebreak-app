@@ -14,14 +14,76 @@
     <name>Firebreak :: Catalog</name>
     <description>Service catalog: services, owning teams, dependencies and runbook links (FR-PPL-05, FR-ADM-02).</description>
 
+    <properties>
+        <!-- Latency tests are tagged "perf" and left out of the normal build; run them with
+             -DexcludedGroups=none -Dgroups=perf -->
+        <excludedGroups>perf</excludedGroups>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>com.firebreak</groupId>
             <artifactId>firebreak-common</artifactId>
         </dependency>
         <dependency>
+            <!-- The one allowed deviation from "depends only on common" (specs 9): Directory, AccessPolicy, TeamArchived. -->
+            <groupId>com.firebreak</groupId>
+            <artifactId>firebreak-admin</artifactId>
+        </dependency>
+        <dependency>
             <groupId>org.springframework.modulith</groupId>
             <artifactId>spring-modulith-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.modulith</groupId>
+            <artifactId>spring-modulith-events-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-jackson</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-jdbc</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <dependency>
+            <!-- Safe YAML loader for catalog import (NFR-06). Version managed by Spring Boot. -->
+            <groupId>org.yaml</groupId>
+            <artifactId>snakeyaml</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.modulith</groupId>
+            <artifactId>spring-modulith-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 </project>

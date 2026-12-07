@@ -1,9 +1,52 @@
 spring:
   application:
     name: firebreak
+  datasource:
+    # PostgreSQL in every real environment; connection details come from the environment, never from this file
+    # (NFR-06). Tests run on in-process H2 (src/test/resources/application.properties).
+    url: ${FIREBREAK_DB_URL:jdbc:postgresql://localhost:5432/firebreak}
+    username: ${FIREBREAK_DB_USER:firebreak}
+    password: ${FIREBREAK_DB_PASSWORD:}
+  flyway:
+    # One folder per module, so each module owns its migrations. Add a module's folder here when it gets tables.
+    # Versions must not collide across modules (one Flyway run): admin uses V1..V9x, catalog V100+, incident V200+, people V300+, timeline V400+.
+    locations: classpath:db/migration/admin,classpath:db/migration/catalog,classpath:db/migration/incident,classpath:db/migration/people,classpath:db/migration/timeline
+
+firebreak:
+  region: default
+  security:
+    # Metrics and Prometheus answer only to these ranges (NFR-12). Override per deployment.
+    internal-cidrs: 127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+  stream:
+    # postgres: multi-node fan-out through LISTEN/NOTIFY (K1). in-memory: single node, tests.
+    broker: postgres
 
 management:
   endpoints:
     web:
       exposure:
-        include: health
+        include: health,metrics,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+      show-components: never
+      validate-group-membership: false
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          # The database is the only hard dependency. Third-party connectors never take the app out of rotation.
+          include: readinessState,db
+        connectors:
+          # Indicators named connector-<name> (integrations); ConnectorHealthConfig narrows "*" to that prefix and
+          # keeps them out of the aggregate.
+          include: "*"
+          show-components: never
+          status:
+            order: DOWN,OUT_OF_SERVICE,UP,UNKNOWN
+
+logging:
+  pattern:
+    correlation: "[%X{traceId:-}] "

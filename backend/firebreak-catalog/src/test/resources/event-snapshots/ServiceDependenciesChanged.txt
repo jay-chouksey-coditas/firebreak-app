@@ -1,0 +1,8 @@
+ServiceDependenciesChanged
+eventId: java.util.UUID
+orgId: com.firebreak.common.OrgId
+occurredAt: java.time.Instant
+actor: com.firebreak.common.Actor
+serviceId: com.firebreak.common.ServiceId
+added: java.util.Set<com.firebreak.common.ServiceId>
+removed: java.util.Set<com.firebreak.common.ServiceId>
